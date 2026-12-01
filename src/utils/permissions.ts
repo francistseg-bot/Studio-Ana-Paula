@@ -71,17 +71,17 @@ export const AVAILABLE_PERMISSIONS: PermissionDefinition[] = [
   {
     id: 'Visualizar Financeiro',
     label: '4. Financeiro (Geral)',
-    description: 'Contas a Pagar, Contas a Receber e DRE',
+    description: 'Contas a Pagar, Contas a Receber, Comissões e DRE',
   },
   {
     id: 'Visualizar DRE',
-    label: '4.3 DRE',
+    label: '4.4 DRE',
     description: 'Acesso específico ao demonstrativo DRE',
   },
   {
     id: 'Fechar Comissões',
-    label: 'Fechar Comissões',
-    description: 'Editar e homologar comissões no DRE',
+    label: '4.3 Comissões & Fechamento',
+    description: 'Acessar menu Comissões, editar e homologar fechamentos',
   },
 ];
 
@@ -221,6 +221,8 @@ export function canAccessTab(
       return hasAnyPermission(user, ['Visualizar Financeiro', 'Gerenciar Despesas']);
     case 'financeiro-receber':
       return hasAnyPermission(user, ['Visualizar Financeiro']);
+    case 'financeiro-comissoes':
+      return hasAnyPermission(user, ['Fechar Comissões', 'Visualizar Financeiro', 'Visualizar DRE']);
     case 'financeiro-dre':
       return hasAnyPermission(user, ['Visualizar DRE', 'Visualizar Financeiro', 'Fechar Comissões']);
     default:
@@ -234,6 +236,7 @@ const ORDERED_TABS: MainNavigation[] = [
   'cadastros-alunos',
   'financeiro-receber',
   'financeiro-pagar',
+  'financeiro-comissoes',
   'financeiro-dre',
   'cadastros-modalidades',
   'cadastros-professores',

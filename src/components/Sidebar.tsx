@@ -56,8 +56,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const canPagar = canAccessTab(currentUser, 'financeiro-pagar');
   const canReceber = canAccessTab(currentUser, 'financeiro-receber');
+  const canComissoes = canAccessTab(currentUser, 'financeiro-comissoes');
   const canDre = canAccessTab(currentUser, 'financeiro-dre');
-  const hasAnyFinanceiro = canPagar || canReceber || canDre;
+  const hasAnyFinanceiro = canPagar || canReceber || canComissoes || canDre;
 
   const handleSelect = (tab: MainNavigation) => {
     onSelectTab(tab);
@@ -352,6 +353,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                     </button>
                   )}
+                  {canComissoes && (
+                    <button
+                      onClick={() => handleSelect('financeiro-comissoes')}
+                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
+                        currentTab === 'financeiro-comissoes'
+                          ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
+                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <GraduationCap className={`w-4 h-4 ${currentTab === 'financeiro-comissoes' ? 'text-teal-400' : 'text-zinc-400'}`} />
+                        <span>4.3 Comissões</span>
+                      </div>
+                    </button>
+                  )}
                   {canDre && (
                     <button
                       onClick={() => handleSelect('financeiro-dre')}
@@ -363,7 +379,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       <div className="flex items-center gap-2.5">
                         <Layers className={`w-4 h-4 ${currentTab === 'financeiro-dre' ? 'text-teal-400' : 'text-zinc-400'}`} />
-                        <span>4.3 DRE</span>
+                        <span>4.4 DRE</span>
                       </div>
                     </button>
                   )}

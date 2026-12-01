@@ -139,6 +139,10 @@ export interface Expense {
   type: ExpenseType;
   isRecurring: boolean;
   monthlyPayments?: Record<string, MonthlyExpensePaymentRecord>; // Controle mensal para despesas recorrentes (YYYY-MM)
+  sourceType?: 'manual' | 'commission_closing';
+  commissionClosingId?: string;
+  commissionPeriodKey?: string; // 'YYYY-MM'
+  commissionInstructorId?: string;
 }
 
 export interface MonthlyPayment {
@@ -168,6 +172,7 @@ export type MainNavigation =
   | 'agenda'
   | 'financeiro-pagar'
   | 'financeiro-receber'
+  | 'financeiro-comissoes'
   | 'financeiro-dre';
 
 // --- AGENDA & ATENDIMENTO TYPES ---

@@ -9,6 +9,7 @@ import { ProfessoresView } from './components/Cadastros/ProfessoresView';
 import { DespesasView } from './components/Cadastros/DespesasView';
 import { ContrasAPagarView } from './components/Financeiro/ContrasAPagarView';
 import { ContasAReceberView } from './components/Financeiro/ContasAReceberView';
+import { ComissoesView } from './components/Financeiro/ComissoesView';
 import { DREView } from './components/Financeiro/DREView';
 import { AgendaView } from './components/Agenda/AgendaView';
 import { StudentDetailView } from './components/Modals/StudentDetailView';
@@ -66,6 +67,11 @@ import {
 import { getEnrollmentSlots } from './utils/enrollmentSchedule';
 import { getEnrollmentDiscountedFee, getEnrollmentOriginalFee } from './utils/enrollmentPricing';
 import { getPeriodKey } from './utils/financialPeriod';
+import {
+  buildExpenseFromCommissionClosing,
+  getCommissionExpenseId,
+  resolveCommissionExpenseCategory,
+} from './utils/commissionExpenseSync';
 import {
   canAccessTab,
   canCloseInstructorCommissions,
@@ -503,25 +509,112 @@ export default function App() {
     setCurrentUser(null);
   };
 
-  // Handlers para fechamento e reabertura de comissão dos professores
-  const handleSaveCommissionClosing = (closing: MonthlyCommissionClosing) => {
-    setCommissionClosings(prev => {
-      const existingIdx = prev.findIndex(
-        c => c.id === closing.id || (c.instructorId === closing.instructorId && c.month === closing.month && c.year === closing.year)
+  // Handlers para fechamento e reabertura de comissão dos professores (com integração automática em 4.1 Contas a Pagar)
+  const syncCommissionClosingsToPayables = (closingsBatch: MonthlyCommissionClosing[]) => {
+    if (closingsBatch.length === 0) return;
+
+    const { category, needsPersist } = resolveCommissionExpenseCategory(expenseCategories);
+    let categoriesForSync = expenseCategories;
+    if (needsPersist) {
+      categoriesForSync = [...expenseCategories, category];
+      setExpenseCategories((prev) =>
+        prev.some((c) => c.id === category.id) ? prev : [...prev, category]
       );
-      if (existingIdx >= 0) {
-        const updated = [...prev];
-        updated[existingIdx] = closing;
-        return updated;
+      saveDocument('expenseCategories', category);
+    }
+
+    const nextExpenses = [...expenses];
+    const expensesToSave: Expense[] = [];
+    const expenseIdsToDelete: string[] = [];
+
+    closingsBatch.forEach((closing) => {
+      const expectedExpId = getCommissionExpenseId(
+        closing.instructorId,
+        closing.month,
+        closing.year
+      );
+      const existingIdx = nextExpenses.findIndex(
+        (e) => e.id === expectedExpId || e.commissionClosingId === closing.id
+      );
+      const existingExp = existingIdx >= 0 ? nextExpenses[existingIdx] : undefined;
+      const built = buildExpenseFromCommissionClosing(
+        closing,
+        categoriesForSync,
+        existingExp
+      );
+
+      if (built) {
+        if (existingIdx >= 0) {
+          nextExpenses[existingIdx] = built;
+        } else {
+          nextExpenses.unshift(built);
+        }
+        expensesToSave.push(built);
+      } else if (existingIdx >= 0 && existingExp && !existingExp.isPaid) {
+        expenseIdsToDelete.push(existingExp.id);
+        nextExpenses.splice(existingIdx, 1);
       }
-      return [closing, ...prev];
     });
-    saveDocument('commissionClosings', closing);
+
+    setExpenses(nextExpenses);
+
+    if (expensesToSave.length > 0) {
+      saveMultipleDocuments('expenses', expensesToSave);
+    }
+    expenseIdsToDelete.forEach((expId) => {
+      deleteDocument('expenses', expId);
+    });
+  };
+
+  const handleSaveMultipleCommissionClosings = (closingsBatch: MonthlyCommissionClosing[]) => {
+    if (closingsBatch.length === 0) return;
+
+    setCommissionClosings((prev) => {
+      const updated = [...prev];
+      closingsBatch.forEach((closing) => {
+        const existingIdx = updated.findIndex(
+          (c) =>
+            c.id === closing.id ||
+            (c.instructorId === closing.instructorId &&
+              c.month === closing.month &&
+              c.year === closing.year)
+        );
+        if (existingIdx >= 0) {
+          updated[existingIdx] = closing;
+        } else {
+          updated.unshift(closing);
+        }
+      });
+      return updated;
+    });
+
+    saveMultipleDocuments('commissionClosings', closingsBatch);
+    syncCommissionClosingsToPayables(closingsBatch);
+  };
+
+  const handleSaveCommissionClosing = (closing: MonthlyCommissionClosing) => {
+    handleSaveMultipleCommissionClosings([closing]);
   };
 
   const handleReopenCommissionClosing = (closingId: string) => {
-    setCommissionClosings(prev => prev.filter(c => c.id !== closingId));
+    const closingToReopen = commissionClosings.find((c) => c.id === closingId);
+    setCommissionClosings((prev) => prev.filter((c) => c.id !== closingId));
     deleteDocument('commissionClosings', closingId);
+
+    if (closingToReopen) {
+      const expectedExpId = getCommissionExpenseId(
+        closingToReopen.instructorId,
+        closingToReopen.month,
+        closingToReopen.year
+      );
+      const linkedExp = expenses.find(
+        (e) => e.id === expectedExpId || e.commissionClosingId === closingId
+      );
+      if (linkedExp && !linkedExp.isPaid) {
+        setExpenses((prev) => prev.filter((e) => e.id !== linkedExp.id));
+        deleteDocument('expenses', linkedExp.id);
+      }
+    }
   };
 
   const handleUpdateCommissionOverrides = (
@@ -1114,7 +1207,8 @@ export default function App() {
               {currentTab === 'agenda' && '3. Agenda / Agendamentos & Presenças'}
               {currentTab === 'financeiro-pagar' && '4. Financeiro / 4.1 Contas a Pagar'}
               {currentTab === 'financeiro-receber' && '4. Financeiro / 4.2 Contas a Receber'}
-              {currentTab === 'financeiro-dre' && '4. Financeiro / 4.3 DRE & Demonstrativo'}
+              {currentTab === 'financeiro-comissoes' && '4. Financeiro / 4.3 Comissões'}
+              {currentTab === 'financeiro-dre' && '4. Financeiro / 4.4 DRE & Demonstrativo'}
             </span>
           </div>
 
@@ -1250,9 +1344,6 @@ export default function App() {
               commissionOverrides={commissionOverrides}
               isRestrictedInstructor={!allowMultipleAgendas}
               canViewRevenue={canViewRevenue}
-              canManageClosings={canManageClosings}
-              onSaveCommissionClosing={handleSaveCommissionClosing}
-              onReopenCommissionClosing={handleReopenCommissionClosing}
               onAddInstructor={handleAddInstructor}
               onUpdateInstructor={handleUpdateInstructor}
               onDeleteInstructor={handleDeleteInstructor}
@@ -1407,6 +1498,25 @@ export default function App() {
             />
           )}
 
+              {currentTab === 'financeiro-comissoes' && canAccessTab(currentUser, 'financeiro-comissoes') && (
+                <ComissoesView
+                  instructors={allowMultipleAgendas ? instructors : scopedInstructors}
+                  students={students}
+                  agendaSessions={allowMultipleAgendas ? agendaSessions : scopedAgendaSessions}
+                  modalities={modalities}
+                  expenses={expenses}
+                  commissionClosings={commissionClosings}
+                  commissionOverrides={commissionOverrides}
+                  canViewRevenue={canViewRevenue}
+                  canManageClosings={canManageClosings}
+                  onUpdateCommissionOverrides={handleUpdateCommissionOverrides}
+                  onSaveCommissionClosing={handleSaveCommissionClosing}
+                  onSaveMultipleCommissionClosings={handleSaveMultipleCommissionClosings}
+                  onReopenCommissionClosing={handleReopenCommissionClosing}
+                  onNavigateTab={(tab) => handleNavigate(tab)}
+                />
+              )}
+
               {currentTab === 'financeiro-dre' && canAccessTab(currentUser, 'financeiro-dre') && (
                 <DREView
                   students={students}
@@ -1416,9 +1526,6 @@ export default function App() {
                   modalities={modalities}
                   commissionClosings={commissionClosings}
                   commissionOverrides={commissionOverrides}
-                  onUpdateCommissionOverrides={handleUpdateCommissionOverrides}
-                  onSaveCommissionClosing={handleSaveCommissionClosing}
-                  onReopenCommissionClosing={handleReopenCommissionClosing}
                   onNavigateTab={(tab) => handleNavigate(tab)}
                 />
               )}

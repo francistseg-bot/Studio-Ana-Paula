@@ -78,6 +78,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const canAgenda = canAccessTab(currentUser, 'agenda');
   const canAlunos = canAccessTab(currentUser, 'cadastros-alunos');
   const canProfessores = canAccessTab(currentUser, 'cadastros-professores');
+  const canComissoesMenu = canAccessTab(currentUser, 'financeiro-comissoes');
   const canModalidades = canAccessTab(currentUser, 'cadastros-modalidades');
   const canUsuarios = canAccessTab(currentUser, 'cadastros-usuarios');
   const canFinanceiro = hasAnyPermission(currentUser, ['Visualizar Financeiro']);
@@ -361,10 +362,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           {ownCommissionCalc && (
             <button
               type="button"
-              disabled={!canProfessores}
-              onClick={() => canProfessores && onNavigate('cadastros-professores')}
+              disabled={!canComissoesMenu && !canProfessores}
+              onClick={() => {
+                if (canComissoesMenu) onNavigate('financeiro-comissoes');
+                else if (canProfessores) onNavigate('cadastros-professores');
+              }}
               className={`group relative bg-gradient-to-br from-teal-50 to-emerald-50/60 p-4 rounded-2xl border border-teal-200 shadow-2xs transition-all text-left flex flex-col justify-between ${
-                canProfessores ? 'hover:border-teal-500 cursor-pointer' : 'cursor-default'
+                canComissoesMenu || canProfessores ? 'hover:border-teal-500 cursor-pointer' : 'cursor-default'
               }`}
             >
               <div>
@@ -383,8 +387,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </div>
 
               <div className="mt-4 pt-3 border-t border-teal-200/60 flex items-center justify-between text-[11px] text-teal-900 font-semibold">
-                <span>{canProfessores ? 'Ver detalhamento' : 'Apenas sua comissão'}</span>
-                {canProfessores && (
+                <span>{canComissoesMenu || canProfessores ? 'Ver detalhamento' : 'Apenas sua comissão'}</span>
+                {(canComissoesMenu || canProfessores) && (
                   <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
                 )}
               </div>

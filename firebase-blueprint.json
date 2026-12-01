@@ -77,9 +77,18 @@
       "properties": {
         "id": { "type": "string" },
         "description": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
         "amount": { "type": "number" },
         "dueDate": { "type": "string" },
-        "isPaid": { "type": "boolean" }
+        "paymentDate": { "type": "string" },
+        "isPaid": { "type": "boolean" },
+        "type": { "type": "string" },
+        "isRecurring": { "type": "boolean" },
+        "sourceType": { "type": "string" },
+        "commissionClosingId": { "type": "string" },
+        "commissionPeriodKey": { "type": "string" },
+        "commissionInstructorId": { "type": "string" }
       },
       "required": ["id", "description", "amount"]
     },

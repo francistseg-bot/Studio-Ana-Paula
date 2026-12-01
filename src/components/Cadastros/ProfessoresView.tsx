@@ -12,11 +12,8 @@ import {
   UserCheck,
   Edit3,
   Trash2,
-  Lock,
-  CheckCircle2
 } from 'lucide-react';
 import { Instructor, Student, AgendaClassSession, Modality, MonthlyCommissionClosing, CommissionOverridesMap } from '../../types/studio';
-import { FecharComissaoModal } from '../Financeiro/FecharComissaoModal';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
 import { getInstructorShareForEnrollment } from '../../utils/enrollmentSchedule';
 
@@ -29,9 +26,6 @@ interface ProfessoresViewProps {
   commissionOverrides?: CommissionOverridesMap;
   isRestrictedInstructor?: boolean;
   canViewRevenue?: boolean;
-  canManageClosings?: boolean;
-  onSaveCommissionClosing?: (closing: MonthlyCommissionClosing) => void;
-  onReopenCommissionClosing?: (closingId: string) => void;
   onAddInstructor: (instructor: Instructor) => void;
   onUpdateInstructor: (instructor: Instructor) => void;
   onDeleteInstructor: (instructorId: string) => void;
@@ -47,9 +41,6 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
   commissionOverrides = {},
   isRestrictedInstructor = false,
   canViewRevenue = true,
-  canManageClosings = true,
-  onSaveCommissionClosing,
-  onReopenCommissionClosing,
   onAddInstructor,
   onUpdateInstructor,
   onDeleteInstructor,
@@ -57,8 +48,6 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingInstructor, setEditingInstructor] = useState<Instructor | null>(null);
-  const [isClosingModalOpen, setIsClosingModalOpen] = useState(false);
-  const [selectedInstructorForClosing, setSelectedInstructorForClosing] = useState<string>('');
 
   // Form state
   const [name, setName] = useState('');
@@ -144,20 +133,6 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
-          {canManageClosings && (
-            <button
-              onClick={() => {
-                setSelectedInstructorForClosing(instructors[0]?.id || '');
-                setIsClosingModalOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-900 font-semibold text-xs transition-colors shadow-2xs"
-              title="Fechar comissão mensal e gerar relatório com alunos atendidos"
-            >
-              <DollarSign className="w-4 h-4 text-teal-700" />
-              <span>Fechamento de Comissões</span>
-            </button>
-          )}
-
           {!isRestrictedInstructor && (
             <button
               onClick={handleOpenAdd}
@@ -380,35 +355,6 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
                   </div>
                 </div>
 
-                {/* Fechamento Mensal de Comissão */}
-                {canManageClosings && (
-                  <div className="mt-4 pt-3 border-t border-zinc-100">
-                    <button
-                      onClick={() => {
-                        setSelectedInstructorForClosing(inst.id);
-                        setIsClosingModalOpen(true);
-                      }}
-                      className={`w-full py-2 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow-2xs ${
-                        isClosedThisMonth
-                          ? 'bg-emerald-50 text-emerald-900 border border-emerald-300 hover:bg-emerald-100'
-                          : 'bg-zinc-950 hover:bg-zinc-800 text-white'
-                      }`}
-                    >
-                      {isClosedThisMonth ? (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                          <span>Comissão Fechada (Ver Relatório)</span>
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="w-3.5 h-3.5 text-teal-400" />
-                          <span>Fechar Comissão Mensal</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-
               </div>
 
               {/* Action buttons: Edit, Toggle, and Delete */}
@@ -576,27 +522,6 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
             </form>
           </div>
         </div>
-      )}
-
-      {/* Modal: Fechamento de Comissão Mensal & Emissão de Relatório */}
-      {isClosingModalOpen && (
-        <FecharComissaoModal
-          isOpen={isClosingModalOpen}
-          onClose={() => setIsClosingModalOpen(false)}
-          instructors={instructors}
-          students={students}
-          agendaSessions={agendaSessions}
-          modalities={modalities}
-          commissionClosings={commissionClosings}
-          commissionOverrides={commissionOverrides}
-          onSaveClosing={(closing) => {
-            if (onSaveCommissionClosing) onSaveCommissionClosing(closing);
-          }}
-          onReopenClosing={(closingId) => {
-            if (onReopenCommissionClosing) onReopenCommissionClosing(closingId);
-          }}
-          preselectedInstructorId={selectedInstructorForClosing}
-        />
       )}
 
     </div>

@@ -205,7 +205,8 @@ export const INITIAL_EXPENSE_CATEGORIES: ExpenseCategory[] = [
   { id: 'cat-5', name: 'Manutenção de Aparelhos de Pilates' },
   { id: 'cat-6', name: 'Materiais de Higiene & Descartáveis' },
   { id: 'cat-7', name: 'Marketing & Redes Sociais' },
-  { id: 'cat-8', name: 'Contabilidade & Impostos' }
+  { id: 'cat-8', name: 'Contabilidade & Impostos' },
+  { id: 'cat-comissoes', name: 'Comissões de Professores' }
 ];
 
 export const INITIAL_OPERATING_CONFIG: StudioOperatingConfig = {

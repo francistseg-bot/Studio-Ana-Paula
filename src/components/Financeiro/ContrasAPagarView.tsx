@@ -19,6 +19,7 @@ import {
   getEffectiveExpenseStatusForPeriod,
   isExpenseInPeriod,
 } from '../../utils/billingStatus';
+import { isCommissionClosingExpense } from '../../utils/commissionExpenseSync';
 import {
   getMonthCalendarBounds,
   getSelectableYears,
@@ -424,7 +425,14 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
                           ) : (
                             <Clock className="w-4 h-4 text-amber-500 shrink-0" />
                           )}
-                          <span>{exp.description}</span>
+                          <div>
+                            <span className="block">{exp.description}</span>
+                            {isCommissionClosingExpense(exp) && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-purple-50 text-purple-800 border border-purple-200/80">
+                                Integrada · 4.3 Comissões
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
 

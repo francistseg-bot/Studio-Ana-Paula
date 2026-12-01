@@ -26,12 +26,10 @@ import {
   AgendaClassSession, 
   Modality, 
   MonthlyCommissionClosing,
-  CommissionOverridesMap,
-  StudentCommissionOverride
+  CommissionOverridesMap
 } from '../../types/studio';
-import { FecharComissaoModal } from './FecharComissaoModal';
-import { EditarComissaoAlunosModal } from './EditarComissaoAlunosModal';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
+import { isCommissionClosingExpense } from '../../utils/commissionExpenseSync';
 import {
   getEffectiveBillingStatusForPeriod,
   getEffectiveExpenseStatusForPeriod,
@@ -60,9 +58,6 @@ interface DREViewProps {
   modalities?: Modality[];
   commissionClosings?: MonthlyCommissionClosing[];
   commissionOverrides?: CommissionOverridesMap;
-  onUpdateCommissionOverrides?: (periodKey: string, overrides: Record<string, StudentCommissionOverride>) => void;
-  onSaveCommissionClosing?: (closing: MonthlyCommissionClosing) => void;
-  onReopenCommissionClosing?: (closingId: string) => void;
   onNavigateTab?: (tab: MainNavigation) => void;
 }
 
@@ -74,9 +69,6 @@ export const DREView: React.FC<DREViewProps> = ({
   modalities = [],
   commissionClosings = [],
   commissionOverrides = {},
-  onUpdateCommissionOverrides,
-  onSaveCommissionClosing,
-  onReopenCommissionClosing,
   onNavigateTab
 }) => {
   const currentDate = new Date();
@@ -85,13 +77,6 @@ export const DREView: React.FC<DREViewProps> = ({
   const [activeDrillDown, setActiveDrillDown] = useState<
     'faturamento' | 'recebidos' | 'pendentes' | 'comissoes' | 'despesas' | null
   >(null);
-
-  // Modal para fechar comissão e emitir relatório
-  const [isFecharComissaoOpen, setIsFecharComissaoOpen] = useState(false);
-  const [selectedInstructorForClosing, setSelectedInstructorForClosing] = useState<string>('');
-
-  // Modal para visualizar relação de alunos atendidos e editar comissões por aluno (pré-fechamento)
-  const [editingStudentsInstructorId, setEditingStudentsInstructorId] = useState<string | null>(null);
 
   const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
   const selectableYears = getSelectableYears(currentDate);
@@ -166,9 +151,10 @@ export const DREView: React.FC<DREViewProps> = ({
   const totalComissoes = instructorCommissions.reduce((acc, item) => acc + item.commissionValue, 0);
   const totalComissoesFechadas = instructorCommissions.filter(c => c.isClosed).length;
 
-  // 5. Despesas do Mês Selecionado (01 a 28/29/30/31 pelo calendário brasileiro)
+  // 5. Despesas Operacionais do Mês Selecionado (01 a 28/29/30/31 pelo calendário brasileiro)
+  // Exclui lançamentos integrados de fechamento de comissão (já deduzidos na seção 2. COMISSÕES para evitar dupla dedução no DRE)
   const monthExpensePairs = expenses
-    .filter((exp) => isExpenseInPeriod(exp, selectedMonth, selectedYear))
+    .filter((exp) => !isCommissionClosingExpense(exp) && isExpenseInPeriod(exp, selectedMonth, selectedYear))
     .map((exp) => ({
       expense: exp,
       evalStatus: getEffectiveExpenseStatusForPeriod(exp, selectedMonth, selectedYear, currentDate),
@@ -264,7 +250,7 @@ export const DREView: React.FC<DREViewProps> = ({
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 uppercase tracking-wider mb-1">
             <span className="w-2 h-2 rounded-full bg-teal-500" />
-            <span>Módulo Financeiro 4.3</span>
+            <span>Módulo Financeiro 4.4</span>
           </div>
           <h2 className="text-xl sm:text-2xl font-bold text-zinc-900">
             DRE - Demonstração do Resultado do Exercício
@@ -297,18 +283,6 @@ export const DREView: React.FC<DREViewProps> = ({
               ))}
             </select>
           </div>
-
-          <button
-            onClick={() => {
-              setSelectedInstructorForClosing(instructors[0]?.id || '');
-              setIsFecharComissaoOpen(true);
-            }}
-            className="px-3.5 py-2 bg-purple-700 hover:bg-purple-600 text-white rounded-xl text-xs font-semibold shadow-2xs flex items-center gap-1.5 transition-colors"
-            title="Fechar comissões de professores para este mês e emitir relatório de alunos atendidos"
-          >
-            <Lock className="w-3.5 h-3.5" />
-            <span>Fechar Comissões ({totalComissoesFechadas}/{instructors.length})</span>
-          </button>
 
           <button
             onClick={() => handleExportCSV('completo')}
@@ -464,7 +438,7 @@ export const DREView: React.FC<DREViewProps> = ({
               </div>
             </div>
             <div className="mt-3 pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px] text-purple-700 font-semibold">
-              <span>Gerenciar / Fechar</span>
+              <span>Ver comissões</span>
               <ChevronRight className="w-3.5 h-3.5" />
             </div>
           </button>
@@ -549,7 +523,7 @@ export const DREView: React.FC<DREViewProps> = ({
                 <button
                   onClick={() => {
                     if (activeDrillDown === 'despesas') onNavigateTab('financeiro-pagar');
-                    else if (activeDrillDown === 'comissoes') onNavigateTab('cadastros-professores');
+                    else if (activeDrillDown === 'comissoes') onNavigateTab('financeiro-comissoes');
                     else onNavigateTab('financeiro-receber');
                   }}
                   className="px-3 py-1.5 text-xs font-semibold text-teal-700 hover:bg-teal-50 rounded-lg border border-teal-200"
@@ -576,8 +550,7 @@ export const DREView: React.FC<DREViewProps> = ({
                     <th className="p-2.5">Alunos Atendidos</th>
                     <th className="p-2.5">% Padrão</th>
                     <th className="p-2.5">Status do Mês</th>
-                    <th className="p-2.5 font-bold text-zinc-900">Valor no DRE</th>
-                    <th className="p-2.5 text-right">Ações</th>
+                    <th className="p-2.5 text-right font-bold text-zinc-900">Valor no DRE</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
@@ -590,15 +563,10 @@ export const DREView: React.FC<DREViewProps> = ({
                         </div>
                       </td>
                       <td className="p-2.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingStudentsInstructorId(item.instructor.id)}
-                          className="inline-flex items-center gap-1.5 font-semibold text-teal-800 hover:text-teal-950 bg-teal-50/80 hover:bg-teal-100 border border-teal-200/80 px-2.5 py-1 rounded-lg transition-colors"
-                          title="Visualizar alunos atendidos e editar comissão por aluno"
-                        >
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-teal-800 bg-teal-50/80 border border-teal-200/80 px-2.5 py-1 rounded-lg">
                           <Users className="w-3.5 h-3.5 text-teal-700" />
                           <span>{item.studentCount} alunos</span>
-                        </button>
+                        </span>
                       </td>
                       <td className="p-2.5 font-semibold text-purple-700">{item.commissionPercentage}%</td>
                       <td className="p-2.5">
@@ -621,37 +589,8 @@ export const DREView: React.FC<DREViewProps> = ({
                           )}
                         </div>
                       </td>
-                      <td className="p-2.5 font-mono font-bold text-sm text-purple-900">
+                      <td className="p-2.5 text-right font-mono font-bold text-sm text-purple-900">
                         R$ {item.commissionValue.toFixed(2)}
-                      </td>
-                      <td className="p-2.5 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => setEditingStudentsInstructorId(item.instructor.id)}
-                            className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-900 shadow-2xs inline-flex items-center gap-1.5 transition-colors"
-                            title="Abrir relação de alunos atendidos e editar valor de comissão por aluno"
-                          >
-                            <Users className="w-3.5 h-3.5 text-teal-700" />
-                            <span>{item.isClosed ? 'Ver Alunos' : 'Alunos / Editar'}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedInstructorForClosing(item.instructor.id);
-                              setIsFecharComissaoOpen(true);
-                            }}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 transition-colors ${
-                              item.isClosed
-                                ? 'bg-zinc-900 hover:bg-zinc-800 text-white'
-                                : 'bg-purple-700 hover:bg-purple-600 text-white'
-                            }`}
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            <span>{item.isClosed ? 'Ver Relatório' : 'Fechar Comissão'}</span>
-                          </button>
-                        </div>
                       </td>
                     </tr>
                   ))}
@@ -954,60 +893,6 @@ export const DREView: React.FC<DREViewProps> = ({
         </div>
 
       </div>
-
-      {/* Modal de Edição Manual de Comissão por Aluno (Pré-Fechamento) */}
-      {editingStudentsInstructorId && (() => {
-        const targetInstructor = instructors.find(i => i.id === editingStudentsInstructorId);
-        if (!targetInstructor) return null;
-        const monthName = periodBounds.monthName;
-        return (
-          <EditarComissaoAlunosModal
-            isOpen={true}
-            onClose={() => setEditingStudentsInstructorId(null)}
-            instructor={targetInstructor}
-            month={selectedMonth}
-            monthName={monthName}
-            year={selectedYear}
-            students={students}
-            agendaSessions={agendaSessions}
-            modalities={modalities}
-            commissionClosings={commissionClosings}
-            commissionOverrides={commissionOverrides}
-            onSaveOverrides={(periodKey, overrides) => {
-              if (onUpdateCommissionOverrides) {
-                onUpdateCommissionOverrides(periodKey, overrides);
-              }
-            }}
-            onOpenClosingModal={() => {
-              setSelectedInstructorForClosing(targetInstructor.id);
-              setIsFecharComissaoOpen(true);
-            }}
-          />
-        );
-      })()}
-
-      {/* Modal de Fechamento de Comissão e Emissão de Relatório */}
-      {isFecharComissaoOpen && (
-        <FecharComissaoModal
-          isOpen={isFecharComissaoOpen}
-          onClose={() => setIsFecharComissaoOpen(false)}
-          instructors={instructors}
-          students={students}
-          agendaSessions={agendaSessions}
-          modalities={modalities}
-          preselectedInstructorId={selectedInstructorForClosing}
-          initialMonth={selectedMonth}
-          initialYear={selectedYear}
-          commissionClosings={commissionClosings}
-          commissionOverrides={commissionOverrides}
-          onSaveClosing={(closing) => {
-            if (onSaveCommissionClosing) onSaveCommissionClosing(closing);
-          }}
-          onReopenClosing={(closingId) => {
-            if (onReopenCommissionClosing) onReopenCommissionClosing(closingId);
-          }}
-        />
-      )}
 
     </div>
   );
