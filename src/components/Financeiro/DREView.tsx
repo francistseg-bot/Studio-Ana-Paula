@@ -32,12 +32,21 @@ import {
 import { FecharComissaoModal } from './FecharComissaoModal';
 import { EditarComissaoAlunosModal } from './EditarComissaoAlunosModal';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
-import { getEffectiveBillingStatus } from '../../utils/billingStatus';
+import {
+  getEffectiveBillingStatusForPeriod,
+  getEffectiveExpenseStatusForPeriod,
+  isEnrollmentActiveInPeriod,
+  isExpenseInPeriod,
+} from '../../utils/billingStatus';
+import {
+  getMonthCalendarBounds,
+  getSelectableYears,
+  MONTHS_PT_BR,
+} from '../../utils/financialPeriod';
 import { formatEnrollmentInstructorsSummary } from '../../utils/enrollmentSchedule';
 import {
   getEnrollmentDiscountedFee,
   getEnrollmentOriginalFee,
-  getEnrollmentPaidAmount,
   getEnrollmentRecurringDiscountPercent,
   hasEnrollmentRecurringDiscount,
   roundCurrency,
@@ -84,41 +93,38 @@ export const DREView: React.FC<DREViewProps> = ({
   // Modal para visualizar relação de alunos atendidos e editar comissões por aluno (pré-fechamento)
   const [editingStudentsInstructorId, setEditingStudentsInstructorId] = useState<string | null>(null);
 
-  const monthsList = [
-    { num: 1, name: 'Janeiro' },
-    { num: 2, name: 'Fevereiro' },
-    { num: 3, name: 'Março' },
-    { num: 4, name: 'Abril' },
-    { num: 5, name: 'Maio' },
-    { num: 6, name: 'Junho' },
-    { num: 7, name: 'Julho' },
-    { num: 8, name: 'Agosto' },
-    { num: 9, name: 'Setembro' },
-    { num: 10, name: 'Outubro' },
-    { num: 11, name: 'Novembro' },
-    { num: 12, name: 'Dezembro' },
-  ];
+  const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
+  const selectableYears = getSelectableYears(currentDate);
 
-  // Filtro de alunos ativos com matrícula no período
-  const activeStudents = students.filter(s => s.status === 'ativo' && s.enrollment);
+  // Filtro de alunos ativos com matrícula na competência selecionada (01 a 28/29/30/31)
+  const activeStudents = students.filter(
+    (s) =>
+      s.status === 'ativo' &&
+      s.enrollment &&
+      isEnrollmentActiveInPeriod(s.enrollment, selectedMonth, selectedYear, s.createdAt)
+  );
 
   // 1. Faturamento Integral (Valor Original das Modalidades — Base de Comissão)
   const totalFaturamentoIntegral = activeStudents.reduce(
     (acc, s) => acc + getEnrollmentOriginalFee(s.enrollment), 0
   );
 
-  // 2. Faturamento Recebido (Em Dia / Pago) - CONSIDERANDO DESCONTOS RECORRENTES E PONTUAIS
-  const alunosRecebidos = activeStudents.filter(
-    s => getEffectiveBillingStatus(s.enrollment!, s.createdAt).status === 'pago'
-  );
-  const totalRecebidos = alunosRecebidos.reduce(
-    (acc, s) => acc + getEnrollmentPaidAmount(s.enrollment), 0
+  // 2. Faturamento Recebido na competência - CONSIDERANDO DESCONTOS RECORRENTES E PONTUAIS
+  const studentPeriodPairs = activeStudents.map((s) => ({
+    student: s,
+    billing: getEffectiveBillingStatusForPeriod(s.enrollment!, selectedMonth, selectedYear, s.createdAt),
+  }));
+
+  const alunosRecebidosPairs = studentPeriodPairs.filter((p) => p.billing.status === 'pago');
+  const alunosRecebidos = alunosRecebidosPairs.map((p) => p.student);
+  const totalRecebidos = alunosRecebidosPairs.reduce(
+    (acc, p) => acc + (p.billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(p.student.enrollment)),
+    0
   );
 
-  // 3. Ainda Pendentes (A Vencer + Vencidos, já considerando desconto recorrente da matrícula)
-  const alunosPendentes = activeStudents.filter(
-    s => getEffectiveBillingStatus(s.enrollment!, s.createdAt).status !== 'pago'
-  );
+  // 3. Ainda Pendentes (A Vencer + Vencidos na competência, já considerando desconto recorrente)
+  const alunosPendentesPairs = studentPeriodPairs.filter((p) => p.billing.status !== 'pago');
+  const alunosPendentes = alunosPendentesPairs.map((p) => p.student);
   const totalPendentes = alunosPendentes.reduce(
     (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
   );
@@ -160,25 +166,23 @@ export const DREView: React.FC<DREViewProps> = ({
   const totalComissoes = instructorCommissions.reduce((acc, item) => acc + item.commissionValue, 0);
   const totalComissoesFechadas = instructorCommissions.filter(c => c.isClosed).length;
 
-  // 5. Despesas do Mês Selecionado (ou Recorrentes Fixas)
-  const monthExpenses = expenses.filter(exp => {
-    if (exp.isRecurring && exp.type === 'fixa') return true;
-    const parts = exp.dueDate.split('-');
-    if (parts.length >= 2) {
-      return parseInt(parts[1]) === selectedMonth && parseInt(parts[0]) === selectedYear;
-    }
-    return false;
-  });
+  // 5. Despesas do Mês Selecionado (01 a 28/29/30/31 pelo calendário brasileiro)
+  const monthExpensePairs = expenses
+    .filter((exp) => isExpenseInPeriod(exp, selectedMonth, selectedYear))
+    .map((exp) => ({
+      expense: exp,
+      evalStatus: getEffectiveExpenseStatusForPeriod(exp, selectedMonth, selectedYear, currentDate),
+    }));
 
-  const totalDespesasPagas = monthExpenses
-    .filter(e => e.isPaid)
-    .reduce((acc, e) => acc + e.amount, 0);
+  const totalDespesasPagas = monthExpensePairs
+    .filter((item) => item.evalStatus.isPaid)
+    .reduce((acc, item) => acc + item.expense.amount, 0);
 
-  const totalDespesasPendentes = monthExpenses
-    .filter(e => !e.isPaid)
-    .reduce((acc, e) => acc + e.amount, 0);
+  const totalDespesasPendentes = monthExpensePairs
+    .filter((item) => !item.evalStatus.isPaid)
+    .reduce((acc, item) => acc + item.expense.amount, 0);
 
-  const totalDespesasGeral = monthExpenses.reduce((acc, e) => acc + e.amount, 0);
+  const totalDespesasGeral = monthExpensePairs.reduce((acc, item) => acc + item.expense.amount, 0);
 
   // 6. Saldo Geral do Período
   // Saldo Previsto = Faturamento Previsto - (Total Despesas Geral + Total Comissões)
@@ -198,7 +202,7 @@ export const DREView: React.FC<DREViewProps> = ({
     if (tipo === 'completo') {
       rows = [
         ['STUDIO ANA PAULA RODRIGUES - DEMONSTRAÇÃO DO RESULTADO (DRE)'],
-        [`Competência: ${monthsList.find(m => m.num === selectedMonth)?.name} / ${selectedYear}`],
+        [`Competência: ${periodBounds.monthName} / ${selectedYear} (${periodBounds.rangeLabel})`],
         ['Data de Emissão:', new Date().toLocaleDateString('pt-BR')],
         [''],
         ['RUBRICA FINANCEIRA', 'VALOR (R$)', 'PERCENTUAL (%)'],
@@ -227,12 +231,12 @@ export const DREView: React.FC<DREViewProps> = ({
         [''],
         ['DETALHAMENTO DE DESPESAS DO PERÍODO'],
         ['Descrição', 'Categoria', 'Tipo', 'Vencimento', 'Status', 'Valor (R$)'],
-        ...monthExpenses.map(e => [
+        ...monthExpensePairs.map(({ expense: e, evalStatus }) => [
           e.description,
           e.categoryName || 'Geral',
           e.type,
-          e.dueDate,
-          e.isPaid ? 'Pago' : 'Pendente',
+          evalStatus.dueDateIso,
+          evalStatus.isPaid ? 'Pago' : 'Pendente',
           e.amount.toFixed(2)
         ])
       ];
@@ -276,21 +280,21 @@ export const DREView: React.FC<DREViewProps> = ({
             <Calendar className="w-3.5 h-3.5 text-zinc-500 ml-2" />
             <select
               value={selectedMonth}
-              onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
+              onChange={(e) => setSelectedMonth(parseInt(e.target.value, 10))}
               className="bg-transparent font-semibold text-zinc-800 p-1.5 focus:outline-none"
             >
-              {monthsList.map(m => (
+              {MONTHS_PT_BR.map(m => (
                 <option key={m.num} value={m.num}>{m.name}</option>
               ))}
             </select>
             <select
               value={selectedYear}
-              onChange={(e) => setSelectedYear(parseInt(e.target.value))}
+              onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
               className="bg-transparent font-semibold text-zinc-800 p-1.5 focus:outline-none border-l border-zinc-200"
             >
-              <option value={2025}>2025</option>
-              <option value={2026}>2026</option>
-              <option value={2027}>2027</option>
+              {selectableYears.map(yr => (
+                <option key={yr} value={yr}>{yr}</option>
+              ))}
             </select>
           </div>
 
@@ -333,7 +337,7 @@ export const DREView: React.FC<DREViewProps> = ({
             Resumo dos Indicadores Financeiros (Clique nos balões para abrir a relação detalhada)
           </h3>
           <span className="text-xs text-teal-700 font-semibold">
-            Competência: {monthsList.find(m => m.num === selectedMonth)?.name} / {selectedYear}
+            Competência: {periodBounds.monthName} / {selectedYear} ({periodBounds.rangeLabel})
           </span>
         </div>
 
@@ -672,16 +676,16 @@ export const DREView: React.FC<DREViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {alunosRecebidos.length === 0 ? (
+                  {alunosRecebidosPairs.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="p-4 text-center text-zinc-400 italic">
                         Nenhuma mensalidade quitada no período.
                       </td>
                     </tr>
                   ) : (
-                    alunosRecebidos.map(st => {
+                    alunosRecebidosPairs.map(({ student: st, billing }) => {
                       const fee = getEnrollmentOriginalFee(st.enrollment);
-                      const paid = getEnrollmentPaidAmount(st.enrollment);
+                      const paid = billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(st.enrollment);
                       const discount = roundCurrency(Math.max(0, fee - paid));
                       const recPct = getEnrollmentRecurringDiscountPercent(st.enrollment);
 
@@ -705,11 +709,11 @@ export const DREView: React.FC<DREViewProps> = ({
                           </td>
                           <td className="p-2.5 text-zinc-500 font-mono">
                             <div>
-                              {st.enrollment?.paymentDate ? st.enrollment.paymentDate.split('-').reverse().join('/') : 'Em dia'}
+                              {billing.paymentDate ? billing.paymentDate.split('-').reverse().join('/') : 'Em dia'}
                             </div>
-                            {st.enrollment?.paymentMethod && (
+                            {billing.paymentMethod && (
                               <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold bg-teal-50 text-teal-800 border border-teal-200/70">
-                                {st.enrollment.paymentMethod}
+                                {billing.paymentMethod}
                               </span>
                             )}
                           </td>
@@ -737,14 +741,11 @@ export const DREView: React.FC<DREViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {(activeDrillDown === 'pendentes' ? alunosPendentes : activeStudents).map(st => {
-                    const billing = st.enrollment
-                      ? getEffectiveBillingStatus(st.enrollment, st.createdAt)
-                      : null;
+                  {(activeDrillDown === 'pendentes' ? alunosPendentesPairs : studentPeriodPairs).map(({ student: st, billing }) => {
                     const originalFee = getEnrollmentOriginalFee(st.enrollment);
-                    const isPaidRow = billing?.status === 'pago';
+                    const isPaidRow = billing.status === 'pago';
                     const displayFee = isPaidRow
-                      ? getEnrollmentPaidAmount(st.enrollment)
+                      ? (billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(st.enrollment))
                       : getEnrollmentDiscountedFee(st.enrollment);
                     const hasRecDiscount = hasEnrollmentRecurringDiscount(st.enrollment);
                     const recPct = getEnrollmentRecurringDiscountPercent(st.enrollment);
@@ -808,17 +809,17 @@ export const DREView: React.FC<DREViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {monthExpenses.map(exp => (
+                  {monthExpensePairs.map(({ expense: exp, evalStatus }) => (
                     <tr key={exp.id} className="hover:bg-zinc-50/50">
                       <td className="p-2.5 font-bold text-zinc-900">{exp.description}</td>
                       <td className="p-2.5">{exp.categoryName || 'Geral'}</td>
                       <td className="p-2.5 capitalize">{exp.type}</td>
-                      <td className="p-2.5 font-mono">{exp.dueDate}</td>
+                      <td className="p-2.5 font-mono">{evalStatus.dueDateIso.split('-').reverse().join('/')}</td>
                       <td className="p-2.5">
                         <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                          exp.isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                          evalStatus.isPaid ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
                         }`}>
-                          {exp.isPaid ? 'Pago' : 'Pendente'}
+                          {evalStatus.isPaid ? 'Pago' : 'Pendente'}
                         </span>
                       </td>
                       <td className="p-2.5 font-mono font-bold text-zinc-900">
@@ -847,7 +848,7 @@ export const DREView: React.FC<DREViewProps> = ({
             </p>
           </div>
           <span className="text-xs font-mono bg-zinc-200/80 px-2.5 py-1 rounded-lg text-zinc-700">
-            {monthsList.find(m => m.num === selectedMonth)?.name} de {selectedYear}
+            {periodBounds.monthName} de {selectedYear} · {periodBounds.rangeLabel}
           </span>
         </div>
 
@@ -958,7 +959,7 @@ export const DREView: React.FC<DREViewProps> = ({
       {editingStudentsInstructorId && (() => {
         const targetInstructor = instructors.find(i => i.id === editingStudentsInstructorId);
         if (!targetInstructor) return null;
-        const monthName = monthsList.find(m => m.num === selectedMonth)?.name || '';
+        const monthName = periodBounds.monthName;
         return (
           <EditarComissaoAlunosModal
             isOpen={true}

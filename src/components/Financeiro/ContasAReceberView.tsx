@@ -19,7 +19,15 @@ import {
 } from 'lucide-react';
 import { Student, Instructor, PaymentMethod } from '../../types/studio';
 import { toLocalIsoDate } from '../../utils/agendaProjection';
-import { getEffectiveBillingStatus } from '../../utils/billingStatus';
+import {
+  getEffectiveBillingStatusForPeriod,
+  isEnrollmentActiveInPeriod,
+} from '../../utils/billingStatus';
+import {
+  getMonthCalendarBounds,
+  getSelectableYears,
+  MONTHS_PT_BR,
+} from '../../utils/financialPeriod';
 import {
   formatEnrollmentInstructorsSummary,
   formatEnrollmentScheduleSummary,
@@ -51,7 +59,8 @@ interface ContasAReceberViewProps {
     studentId: string,
     paidAmount?: number,
     paymentDate?: string,
-    paymentMethod?: PaymentMethod
+    paymentMethod?: PaymentMethod,
+    targetPeriod?: { month: number; year: number }
   ) => void;
   onUpdateFee?: (
     studentId: string,
@@ -73,16 +82,26 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
   onUpdateFee,
   onDeleteEnrollment,
 }) => {
+  const currentDate = new Date();
+  const currentMonth = currentDate.getMonth() + 1;
+  const currentYear = currentDate.getFullYear();
+  const todayIso = toLocalIsoDate(currentDate);
+  const todayYm = todayIso.slice(0, 7);
+
+  const [selectedMonth, setSelectedMonth] = useState<number>(currentMonth);
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [filterStatus, setFilterStatus] = useState<'todos' | 'em_dia' | 'a_vencer' | 'atrasado'>('todos');
   const [searchTerm, setSearchTerm] = useState('');
+
+  const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
+  const selectableYears = getSelectableYears(currentDate);
+  const isCurrentPeriod = selectedMonth === currentMonth && selectedYear === currentYear;
 
   // Modal para Baixa com Desconto e Data Efetiva
   const [baixaModalStudent, setBaixaModalStudent] = useState<Student | null>(null);
   const [effectivePaidAmount, setEffectivePaidAmount] = useState<string>('');
   const [discountAmountInput, setDiscountAmountInput] = useState<string>('0.00');
-  const [effectivePaymentDate, setEffectivePaymentDate] = useState<string>(
-    () => toLocalIsoDate(new Date())
-  );
+  const [effectivePaymentDate, setEffectivePaymentDate] = useState<string>(todayIso);
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<PaymentMethod>('Pix');
 
   // Modal para Edição da Mensalidade e Desconto Recorrente
@@ -94,7 +113,10 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
   const [editDiscountReason, setEditDiscountReason] = useState<string>('Indicação / Matrícula em Família');
 
   const activeStudentsWithEnrollment = students.filter(
-    (s) => s.status === 'ativo' && s.enrollment
+    (s) =>
+      s.status === 'ativo' &&
+      s.enrollment &&
+      isEnrollmentActiveInPeriod(s.enrollment, selectedMonth, selectedYear, s.createdAt)
   );
 
   const filteredStudents = activeStudentsWithEnrollment.filter((student) => {
@@ -104,7 +126,12 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
 
     if (!matchesSearch) return false;
 
-    const billing = getEffectiveBillingStatus(student.enrollment!, student.createdAt);
+    const billing = getEffectiveBillingStatusForPeriod(
+      student.enrollment!,
+      selectedMonth,
+      selectedYear,
+      student.createdAt
+    );
 
     if (filterStatus === 'em_dia') {
       return billing.status === 'pago';
@@ -118,7 +145,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
     return true;
   });
 
-  // Cálculos Gerais de Recebimento
+  // Cálculos Gerais de Recebimento na competência selecionada (Mês/Ano)
   // 1. Previsto Original (Tabela Integral) vs Previsto com Descontos Recorrentes
   const totalPrevistoOriginal = activeStudentsWithEnrollment.reduce(
     (acc, s) => acc + getEnrollmentOriginalFee(s.enrollment), 0
@@ -127,50 +154,67 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
     (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
   );
 
-  // 2. Recebido Efetivo: soma do valor efetivamente pago (considerando desconto recorrente e/ou pontual)
-  const totalQuitadoEmDia = activeStudentsWithEnrollment
-    .filter(s => getEffectiveBillingStatus(s.enrollment!, s.createdAt).status === 'pago')
-    .reduce((acc, s) => acc + getEnrollmentPaidAmount(s.enrollment), 0);
+  // 2. Recebido Efetivo na competência: considera apenas baixas registradas no mês selecionado
+  const totalQuitadoEmDia = activeStudentsWithEnrollment.reduce((acc, s) => {
+    const billing = getEffectiveBillingStatusForPeriod(
+      s.enrollment!,
+      selectedMonth,
+      selectedYear,
+      s.createdAt
+    );
+    if (billing.status !== 'pago') return acc;
+    return acc + (billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(s.enrollment));
+  }, 0);
 
-  // 3. Descontos Comerciais Totais Concedidos (recorrentes na matrícula + pontuais na baixa)
+  // 3. Descontos Comerciais Totais Concedidos (recorrentes na matrícula + pontuais na baixa do período)
   const totalDescontosConcedidos = activeStudentsWithEnrollment.reduce((acc, s) => {
     const enr = s.enrollment!;
     const originalFee = getEnrollmentOriginalFee(enr);
-    const billing = getEffectiveBillingStatus(enr, s.createdAt);
+    const discountedFee = getEnrollmentDiscountedFee(enr);
+    const billing = getEffectiveBillingStatusForPeriod(enr, selectedMonth, selectedYear, s.createdAt);
     const expectedOrPaid =
       billing.status === 'pago'
-        ? getEnrollmentPaidAmount(enr)
-        : getEnrollmentDiscountedFee(enr);
+        ? billing.effectivePaidAmount ?? discountedFee
+        : discountedFee;
     return acc + Math.max(0, roundCurrency(originalFee - expectedOrPaid));
   }, 0);
 
-  // 4. A Vencer (No Prazo: vencimento >= Hoje e ainda não pago, já com desconto recorrente aplicado)
+  // 4. A Vencer (No Prazo: vencimento >= Hoje e ainda não pago na competência)
   const totalAVencer = activeStudentsWithEnrollment
-    .filter(s => getEffectiveBillingStatus(s.enrollment!, s.createdAt).status === 'a_vencer')
+    .filter(
+      (s) =>
+        getEffectiveBillingStatusForPeriod(s.enrollment!, selectedMonth, selectedYear, s.createdAt).status === 'a_vencer'
+    )
     .reduce((acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0);
 
   // 5. Vencidos / Em Atraso: somente mensalidades não pagas cujo vencimento já passou de Hoje
   const totalEmAtraso = activeStudentsWithEnrollment
-    .filter(s => getEffectiveBillingStatus(s.enrollment!, s.createdAt).status === 'vencido')
+    .filter(
+      (s) =>
+        getEffectiveBillingStatusForPeriod(s.enrollment!, selectedMonth, selectedYear, s.createdAt).status === 'vencido'
+    )
     .reduce((acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0);
 
   const handleOpenBaixa = (student: Student) => {
     setBaixaModalStudent(student);
     const enr = student.enrollment;
     const discountedFee = getEnrollmentDiscountedFee(enr);
-    const billing = enr ? getEffectiveBillingStatus(enr, student.createdAt) : null;
+    const billing = enr
+      ? getEffectiveBillingStatusForPeriod(enr, selectedMonth, selectedYear, student.createdAt)
+      : null;
     const isAlreadyPaid = billing?.status === 'pago';
     const currentPaid =
-      isAlreadyPaid && enr?.effectivePaidAmount !== undefined
-        ? enr.effectivePaidAmount
+      isAlreadyPaid && billing?.effectivePaidAmount !== undefined
+        ? billing.effectivePaidAmount
         : discountedFee;
     setEffectivePaidAmount(currentPaid.toFixed(2));
     const punctualDiscount = Math.max(0, roundCurrency(discountedFee - currentPaid));
     setDiscountAmountInput(punctualDiscount > 0 ? punctualDiscount.toFixed(2) : '0.00');
     setEffectivePaymentDate(
-      enr?.paymentDate || toLocalIsoDate(new Date())
+      billing?.paymentDate ||
+        (periodBounds.periodKey === todayYm ? todayIso : billing?.dueDateIso || periodBounds.endDateIso)
     );
-    setSelectedPaymentMethod(enr?.paymentMethod || 'Pix');
+    setSelectedPaymentMethod(billing?.paymentMethod || 'Pix');
   };
 
   const handlePaidAmountChange = (val: string) => {
@@ -208,15 +252,24 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
       const parsed = parseFloat(effectivePaidAmount);
       const baseChargeFee = getEnrollmentDiscountedFee(baixaModalStudent.enrollment);
       const finalPaid = !isNaN(parsed) && parsed >= 0 ? roundCurrency(parsed) : baseChargeFee;
-      onTogglePaid(baixaModalStudent.id, finalPaid, effectivePaymentDate, selectedPaymentMethod);
+      onTogglePaid(
+        baixaModalStudent.id,
+        finalPaid,
+        effectivePaymentDate,
+        selectedPaymentMethod,
+        { month: selectedMonth, year: selectedYear }
+      );
       setBaixaModalStudent(null);
     }
   };
 
   const handleEstornarBaixa = () => {
     if (baixaModalStudent) {
-      if (confirm(`Deseja estornar a baixa de ${baixaModalStudent.name}? O status voltará para A Vencer ou Vencido conforme a data de vencimento.`)) {
-        onTogglePaid(baixaModalStudent.id);
+      if (confirm(`Deseja estornar a baixa de ${baixaModalStudent.name} referente a ${periodBounds.monthName}/${selectedYear}? O status voltará para A Vencer ou Vencido conforme a data de vencimento.`)) {
+        onTogglePaid(baixaModalStudent.id, undefined, undefined, undefined, {
+          month: selectedMonth,
+          year: selectedYear,
+        });
         setBaixaModalStudent(null);
       }
     }
@@ -268,7 +321,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
             Contas a Receber (Mensalidades dos Alunos)
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Relação de todos os alunos com matrícula ativa no Studio, farol de status, vencimentos recorrentes e controle de baixa.
+            Competência <strong className="text-zinc-800">{periodBounds.monthName}/{selectedYear}</strong> ({periodBounds.rangeLabel} · {periodBounds.lastDay} dias) — contagem reiniciada automaticamente a cada virada de mês conforme o vencimento de cada aluno.
           </p>
         </div>
 
@@ -307,6 +360,56 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
 
       {/* Main Table Card */}
       <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xs overflow-hidden">
+
+        {/* Barra de Filtro por Período (Mês / Ano) — Calendário Oficial Brasileiro */}
+        <div className="px-4 sm:px-5 py-3 border-b border-zinc-200 bg-teal-50/40 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <span className="font-bold text-zinc-700 flex items-center gap-1.5">
+              <Calendar className="w-4 h-4 text-teal-700" />
+              <span>Período de Competência:</span>
+            </span>
+            <div className="flex items-center gap-1 bg-white border border-zinc-200 rounded-xl p-1 shadow-2xs">
+              <select
+                aria-label="Selecionar Mês de Competência"
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(parseInt(e.target.value, 10))}
+                className="bg-transparent font-semibold text-zinc-800 px-2 py-1 focus:outline-none cursor-pointer"
+              >
+                {MONTHS_PT_BR.map(m => (
+                  <option key={m.num} value={m.num}>{m.name}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Selecionar Ano de Competência"
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
+                className="bg-transparent font-semibold text-zinc-800 px-2 py-1 focus:outline-none border-l border-zinc-200 cursor-pointer"
+              >
+                {selectableYears.map(yr => (
+                  <option key={yr} value={yr}>{yr}</option>
+                ))}
+              </select>
+            </div>
+            {!isCurrentPeriod && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedMonth(currentMonth);
+                  setSelectedYear(currentYear);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold transition-colors"
+              >
+                Mês Atual
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="px-2.5 py-1 rounded-lg bg-white border border-teal-200 text-teal-900 font-mono font-semibold">
+              Período: {periodBounds.rangeLabel} · {periodBounds.lastDay} dias
+            </span>
+          </div>
+        </div>
         
         {/* Barra de Busca e Filtros de Farol */}
         <div className="p-4 sm:p-5 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-50/50">
@@ -396,7 +499,12 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
               ) : (
                 filteredStudents.map((student) => {
                   const enr = student.enrollment!;
-                  const billing = getEffectiveBillingStatus(enr, student.createdAt);
+                  const billing = getEffectiveBillingStatusForPeriod(
+                    enr,
+                    selectedMonth,
+                    selectedYear,
+                    student.createdAt
+                  );
                   const isPaid = billing.status === 'pago';
                   const isUpcoming = billing.status === 'a_vencer';
                   const isOverdue = billing.status === 'vencido';
@@ -474,7 +582,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                           const discountedFee = getEnrollmentDiscountedFee(enr);
                           const hasRecDiscount = hasEnrollmentRecurringDiscount(enr);
                           const recPct = getEnrollmentRecurringDiscountPercent(enr);
-                          const paidAmount = getEnrollmentPaidAmount(enr);
+                          const paidAmount = billing.effectivePaidAmount ?? discountedFee;
                           const totalDiscountFromOriginal = roundCurrency(
                             Math.max(0, originalFee - paidAmount)
                           );
@@ -505,9 +613,9 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                                     )}
                                   </div>
                                 )}
-                                {enr.paymentDate ? (
+                                {billing.paymentDate ? (
                                   <div className="text-[10px] text-zinc-400 font-sans mt-0.5">
-                                    Baixa: {enr.paymentDate.split('-').reverse().join('/')}
+                                    Baixa: {billing.paymentDate.split('-').reverse().join('/')}
                                   </div>
                                 ) : !hasRecDiscount && totalDiscountFromOriginal === 0 ? (
                                   <span className="text-[10px] text-zinc-400 font-sans">Integral</span>
@@ -575,14 +683,14 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                             )}
                           </span>
 
-                          {isPaid && enr.paymentMethod && (
+                          {isPaid && billing.paymentMethod && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80">
-                              {enr.paymentMethod === 'Pix' && <QrCode className="w-3 h-3 text-teal-700" />}
-                              {enr.paymentMethod === 'Dinheiro' && <Banknote className="w-3 h-3 text-teal-700" />}
-                              {(enr.paymentMethod === 'Débito' || enr.paymentMethod === 'Crédito') && (
+                              {billing.paymentMethod === 'Pix' && <QrCode className="w-3 h-3 text-teal-700" />}
+                              {billing.paymentMethod === 'Dinheiro' && <Banknote className="w-3 h-3 text-teal-700" />}
+                              {(billing.paymentMethod === 'Débito' || billing.paymentMethod === 'Crédito') && (
                                 <CreditCard className="w-3 h-3 text-teal-700" />
                               )}
-                              <span>{enr.paymentMethod}</span>
+                              <span>{billing.paymentMethod}</span>
                             </span>
                           )}
                         </div>
@@ -670,7 +778,12 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
         const commPct = assignedInst?.commissionPercentage || 30;
         const commVal = (originalFee * commPct) / 100;
         const isCurrentlyPaid = enr
-          ? getEffectiveBillingStatus(enr, baixaModalStudent.createdAt).status === 'pago'
+          ? getEffectiveBillingStatusForPeriod(
+              enr,
+              selectedMonth,
+              selectedYear,
+              baixaModalStudent.createdAt
+            ).status === 'pago'
           : false;
 
         return (
@@ -685,7 +798,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                     {isCurrentlyPaid ? 'Ajustar Baixa / Desconto de Mensalidade' : 'Registrar Baixa de Mensalidade'}
                   </h3>
                   <p className="text-xs text-zinc-500">
-                    Aluno: <span className="font-semibold text-zinc-800">{baixaModalStudent.name}</span>
+                    Aluno: <span className="font-semibold text-zinc-800">{baixaModalStudent.name}</span> · Competência: <span className="font-semibold text-teal-800">{periodBounds.monthName}/{selectedYear}</span>
                   </p>
                 </div>
               </div>

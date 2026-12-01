@@ -9,6 +9,8 @@ import {
 } from '../types/studio';
 import { getInstructorShareForEnrollment } from './enrollmentSchedule';
 import { getEnrollmentCommissionBaseFee } from './enrollmentPricing';
+import { isEnrollmentActiveInPeriod } from './billingStatus';
+import { getMonthCalendarBounds } from './financialPeriod';
 
 export interface CalculatedCommissionRow {
   itemKey: string;
@@ -51,13 +53,10 @@ export function getCommissionPeriodKey(year: number, month: number, instructorId
 
 export function isSessionInPeriod(dateStr: string | undefined, month: number, year: number): boolean {
   if (!dateStr) return true;
-  const parts = dateStr.split('-');
-  if (parts.length >= 2) {
-    const sessYear = parseInt(parts[0], 10);
-    const sessMonth = parseInt(parts[1], 10);
-    if (!Number.isNaN(sessYear) && !Number.isNaN(sessMonth)) {
-      return sessYear === year && sessMonth === month;
-    }
+  const bounds = getMonthCalendarBounds(month, year);
+  if (/^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+    const isoDay = dateStr.slice(0, 10);
+    return isoDay >= bounds.startDateIso && isoDay <= bounds.endDateIso;
   }
   const d = new Date(dateStr);
   return d.getMonth() + 1 === month && d.getFullYear() === year;
@@ -89,7 +88,12 @@ export function calculateInstructorCommission(params: {
   );
 
   const assignedEntries = students
-    .filter(s => s.status === 'ativo' && s.enrollment)
+    .filter(
+      s =>
+        s.status === 'ativo' &&
+        s.enrollment &&
+        isEnrollmentActiveInPeriod(s.enrollment, month, year, s.createdAt)
+    )
     .map(s => ({
       student: s,
       shareInfo: getInstructorShareForEnrollment(s.enrollment, instructor),

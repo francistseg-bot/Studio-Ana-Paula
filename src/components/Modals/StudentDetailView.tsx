@@ -340,15 +340,15 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
                     </strong>
                   )}
                   {isPaid &&
-                    student.enrollment.effectivePaidAmount !== undefined &&
-                    student.enrollment.effectivePaidAmount < getEnrollmentDiscountedFee(student.enrollment) && (
+                    billing?.effectivePaidAmount !== undefined &&
+                    billing.effectivePaidAmount < getEnrollmentDiscountedFee(student.enrollment) && (
                       <span className="block text-[10px] text-emerald-800 font-semibold mt-0.5">
-                        Quitado com desconto adicional: R$ {student.enrollment.effectivePaidAmount.toFixed(2)} (-R$ {(getEnrollmentOriginalFee(student.enrollment) - student.enrollment.effectivePaidAmount).toFixed(2)} total)
+                        Quitado com desconto adicional: R$ {billing.effectivePaidAmount.toFixed(2)} (-R$ {(getEnrollmentOriginalFee(student.enrollment) - billing.effectivePaidAmount).toFixed(2)} total)
                       </span>
                     )}
-                  {isPaid && student.enrollment.paymentMethod && (
+                  {isPaid && billing?.paymentMethod && (
                     <span className="inline-block text-[10px] text-teal-800 bg-white border border-teal-200 px-1.5 py-0.5 rounded font-semibold mt-1">
-                      Forma de pgto: {student.enrollment.paymentMethod}
+                      Forma de pgto: {billing.paymentMethod}
                     </span>
                   )}
                 </div>

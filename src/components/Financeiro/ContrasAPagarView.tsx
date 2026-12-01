@@ -14,12 +14,26 @@ import {
   Check
 } from 'lucide-react';
 import { Expense, ExpenseCategory } from '../../types/studio';
+import { toLocalIsoDate } from '../../utils/agendaProjection';
+import {
+  getEffectiveExpenseStatusForPeriod,
+  isExpenseInPeriod,
+} from '../../utils/billingStatus';
+import {
+  getMonthCalendarBounds,
+  getSelectableYears,
+  MONTHS_PT_BR,
+} from '../../utils/financialPeriod';
 
 interface ContasAPagarViewProps {
   expenses: Expense[];
   categories: ExpenseCategory[];
   onAddExpense: (expense: Expense) => void;
-  onTogglePaid: (expenseId: string, effectiveDate?: string) => void;
+  onTogglePaid: (
+    expenseId: string,
+    effectiveDate?: string,
+    targetPeriod?: { month: number; year: number }
+  ) => void;
   onDeleteExpense: (expenseId: string) => void;
 }
 
@@ -30,19 +44,30 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
   onTogglePaid,
   onDeleteExpense,
 }) => {
+  const currentDate = new Date();
+  const currentMonth = currentDate.getMonth() + 1;
+  const currentYear = currentDate.getFullYear();
+  const todayIso = toLocalIsoDate(currentDate);
+  const todayYm = todayIso.slice(0, 7);
+
   // Form states
   const [description, setDescription] = useState('');
   const [amount, setAmount] = useState('');
   const [categoryId, setCategoryId] = useState(categories[0]?.id || '');
-  const [dueDate, setDueDate] = useState(new Date().toISOString().split('T')[0]);
+  const [dueDate, setDueDate] = useState(todayIso);
   const [type, setType] = useState<'fixa' | 'eventual'>('fixa');
   const [isRecurring, setIsRecurring] = useState(true);
   const [filterType, setFilterType] = useState<'todos' | 'pagos' | 'pendentes' | 'fixas' | 'eventuais'>('todos');
-  const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
+  const [selectedMonth, setSelectedMonth] = useState(currentMonth);
+  const [selectedYear, setSelectedYear] = useState(currentYear);
+
+  const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
+  const selectableYears = getSelectableYears(currentDate);
+  const isCurrentPeriod = selectedMonth === currentMonth && selectedYear === currentYear;
 
   // Modal de Baixa com Data Efetiva
   const [baixaModalExpense, setBaixaModalExpense] = useState<Expense | null>(null);
-  const [effectivePaymentDate, setEffectivePaymentDate] = useState(new Date().toISOString().split('T')[0]);
+  const [effectivePaymentDate, setEffectivePaymentDate] = useState(todayIso);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -50,7 +75,7 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
 
     const cat = categories.find(c => c.id === categoryId);
 
-    onAddExpense({
+    const newExpense: Expense = {
       id: `exp-${Date.now()}`,
       description: description.trim(),
       amount: parseFloat(amount),
@@ -60,7 +85,17 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
       type,
       isRecurring: type === 'fixa' ? isRecurring : false,
       isPaid: false
-    });
+    };
+
+    onAddExpense(newExpense);
+
+    if (!isExpenseInPeriod(newExpense, selectedMonth, selectedYear) && /^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      const [dy, dm] = dueDate.split('-').map(Number);
+      if (dy && dm) {
+        setSelectedYear(dy);
+        setSelectedMonth(dm);
+      }
+    }
 
     setDescription('');
     setAmount('');
@@ -68,28 +103,44 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
 
   const handleConfirmBaixa = () => {
     if (baixaModalExpense) {
-      onTogglePaid(baixaModalExpense.id, effectivePaymentDate);
+      onTogglePaid(baixaModalExpense.id, effectivePaymentDate, {
+        month: selectedMonth,
+        year: selectedYear,
+      });
       setBaixaModalExpense(null);
     }
   };
 
-  const filteredExpenses = expenses.filter(exp => {
-    if (filterType === 'pagos') return exp.isPaid;
-    if (filterType === 'pendentes') return !exp.isPaid;
-    if (filterType === 'fixas') return exp.type === 'fixa';
-    if (filterType === 'eventuais') return exp.type === 'eventual';
+  const periodExpenses = expenses
+    .filter((exp) => isExpenseInPeriod(exp, selectedMonth, selectedYear))
+    .map((exp) => ({
+      expense: exp,
+      evalStatus: getEffectiveExpenseStatusForPeriod(exp, selectedMonth, selectedYear, currentDate),
+    }));
+
+  const filteredExpenses = periodExpenses.filter(({ expense, evalStatus }) => {
+    if (filterType === 'pagos') return evalStatus.isPaid;
+    if (filterType === 'pendentes') return !evalStatus.isPaid;
+    if (filterType === 'fixas') return expense.type === 'fixa';
+    if (filterType === 'eventuais') return expense.type === 'eventual';
     return true;
   });
 
-  const totalPendente = expenses.filter(e => !e.isPaid).reduce((acc, e) => acc + e.amount, 0);
-  const totalPago = expenses.filter(e => e.isPaid).reduce((acc, e) => acc + e.amount, 0);
-  const totalGeral = expenses.reduce((acc, e) => acc + e.amount, 0);
+  const totalPendente = periodExpenses
+    .filter(({ evalStatus }) => !evalStatus.isPaid)
+    .reduce((acc, { expense }) => acc + expense.amount, 0);
+  const totalPago = periodExpenses
+    .filter(({ evalStatus }) => evalStatus.isPaid)
+    .reduce((acc, { expense }) => acc + expense.amount, 0);
+  const totalEmAtraso = periodExpenses
+    .filter(({ evalStatus }) => evalStatus.isOverdue)
+    .reduce((acc, { expense }) => acc + expense.amount, 0);
 
   return (
     <div className="space-y-6">
       
       {/* Header Info */}
-      <div className="bg-white rounded-2xl border border-zinc-200 p-6 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-zinc-200 p-6 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 uppercase tracking-wider mb-1">
             <span className="w-2 h-2 rounded-full bg-rose-500" />
@@ -99,21 +150,75 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
             Contas a Pagar do Studio
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Gerenciamento de despesas fixas recorrentes (aluguel, condomínio, internet) e lançamentos eventuais (manutenção, compras pontuais).
+            Competência <strong className="text-zinc-800">{periodBounds.monthName}/{selectedYear}</strong> ({periodBounds.rangeLabel} · {periodBounds.lastDay} dias) — despesas fixas recorrentes iniciam zeradas a cada virada de mês.
           </p>
         </div>
 
         {/* Resumo Rápido */}
-        <div className="flex items-center gap-3">
-          <div className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-900">
-            <span className="text-[10px] font-semibold uppercase tracking-wider block text-rose-700">A Pagar</span>
-            <span className="text-sm font-extrabold font-mono">R$ {totalPendente.toFixed(2)}</span>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="px-3.5 py-2 rounded-xl bg-amber-50/70 border border-amber-200 text-amber-950">
+            <span className="text-[10px] font-semibold uppercase tracking-wider block text-amber-700">A Pagar</span>
+            <span className="text-sm font-extrabold font-mono text-amber-900">R$ {totalPendente.toFixed(2)}</span>
           </div>
+          {totalEmAtraso > 0 && (
+            <div className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-900">
+              <span className="text-[10px] font-semibold uppercase tracking-wider block text-rose-700">Em Atraso</span>
+              <span className="text-sm font-extrabold font-mono text-rose-700">R$ {totalEmAtraso.toFixed(2)}</span>
+            </div>
+          )}
           <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900">
             <span className="text-[10px] font-semibold uppercase tracking-wider block text-emerald-700">Efetivamente Pago</span>
-            <span className="text-sm font-extrabold font-mono">R$ {totalPago.toFixed(2)}</span>
+            <span className="text-sm font-extrabold font-mono text-emerald-800">R$ {totalPago.toFixed(2)}</span>
           </div>
         </div>
+      </div>
+
+      {/* Barra de Filtro por Período (Mês / Ano) — Topo da Tela (Igual ao 4.2 Contas a Receber) */}
+      <div className="bg-white rounded-2xl border border-zinc-200 px-4 sm:px-5 py-3 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <span className="font-bold text-zinc-700 flex items-center gap-1.5">
+            <Calendar className="w-4 h-4 text-rose-700" />
+            <span>Período de Competência:</span>
+          </span>
+          <div className="flex items-center gap-1 bg-zinc-50 border border-zinc-200 rounded-xl p-1 shadow-2xs">
+            <select
+              aria-label="Selecionar Mês de Competência"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(parseInt(e.target.value, 10))}
+              className="bg-transparent font-semibold text-zinc-800 px-2 py-1 focus:outline-none cursor-pointer"
+            >
+              {MONTHS_PT_BR.map(m => (
+                <option key={m.num} value={m.num}>{m.name}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Selecionar Ano de Competência"
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
+              className="bg-transparent font-semibold text-zinc-800 px-2 py-1 focus:outline-none border-l border-zinc-200 cursor-pointer"
+            >
+              {selectableYears.map(yr => (
+                <option key={yr} value={yr}>{yr}</option>
+              ))}
+            </select>
+          </div>
+          {!isCurrentPeriod && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedMonth(currentMonth);
+                setSelectedYear(currentYear);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold transition-colors"
+            >
+              Mês Atual
+            </button>
+          )}
+        </div>
+
+        <span className="px-2.5 py-1 rounded-lg bg-rose-50/60 border border-rose-200 text-rose-900 font-mono text-[11px] font-semibold w-max">
+          Período: {periodBounds.rangeLabel} · {periodBounds.lastDay} dias
+        </span>
       </div>
 
       {/* Formulário de Novo Lançamento de Despesa */}
@@ -251,10 +356,10 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
         <div className="p-4 sm:p-5 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-zinc-50/50">
           <div>
             <h3 className="text-sm font-bold text-zinc-900">
-              Lançamentos Financeiros de Saídas
+              Lançamentos Financeiros de Saídas — {periodBounds.monthName}/{selectedYear}
             </h3>
             <p className="text-xs text-zinc-500">
-              {filteredExpenses.length} lançamentos encontrados
+              {filteredExpenses.length} lançamentos encontrados no período ({periodBounds.rangeLabel})
             </p>
           </div>
 
@@ -302,8 +407,9 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredExpenses.map((exp) => {
-                  const isOverdue = !exp.isPaid && new Date(exp.dueDate) < new Date();
+                filteredExpenses.map(({ expense: exp, evalStatus }) => {
+                  const isOverdue = evalStatus.isOverdue;
+                  const isPaid = evalStatus.isPaid;
 
                   return (
                     <tr key={exp.id} className="hover:bg-zinc-50/70 transition-colors">
@@ -311,7 +417,7 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
                       {/* Descrição */}
                       <td className="p-3.5 font-medium text-zinc-900">
                         <div className="flex items-center gap-2">
-                          {exp.isPaid ? (
+                          {isPaid ? (
                             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                           ) : isOverdue ? (
                             <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -344,7 +450,7 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
                       {/* Vencimento */}
                       <td className="p-3.5 font-mono text-[11px]">
                         <span className={isOverdue ? 'text-rose-600 font-bold' : 'text-zinc-700'}>
-                          {exp.dueDate.split('-').reverse().join('/')}
+                          {evalStatus.dueDateIso.split('-').reverse().join('/')}
                         </span>
                         {isOverdue && (
                           <span className="block text-[10px] text-rose-500 font-sans font-semibold">
@@ -360,14 +466,14 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
 
                       {/* Status & Data Efetiva de Pagamento */}
                       <td className="p-3.5">
-                        {exp.isPaid ? (
+                        {isPaid ? (
                           <div className="space-y-0.5">
                             <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 inline-flex items-center gap-1">
                               <Check className="w-3 h-3" /> Pago
                             </span>
-                            {exp.paymentDate && (
+                            {evalStatus.paymentDate && (
                               <span className="block text-[10px] text-zinc-400 font-mono">
-                                Efetivado: {exp.paymentDate.split('-').reverse().join('/')}
+                                Efetivado: {evalStatus.paymentDate.split('-').reverse().join('/')}
                               </span>
                             )}
                           </div>
@@ -383,19 +489,25 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
                         <div className="flex items-center justify-end gap-2">
                           <button
                             onClick={() => {
-                              if (exp.isPaid) {
-                                onTogglePaid(exp.id); // Estorna
+                              if (isPaid) {
+                                onTogglePaid(exp.id, undefined, {
+                                  month: selectedMonth,
+                                  year: selectedYear,
+                                });
                               } else {
-                                setBaixaModalExpense(exp); // Abre modal para data efetiva
+                                setEffectivePaymentDate(
+                                  periodBounds.periodKey === todayYm ? todayIso : evalStatus.dueDateIso
+                                );
+                                setBaixaModalExpense(exp);
                               }
                             }}
                             className={`px-3 py-1.5 rounded-lg font-semibold text-xs transition-colors flex items-center gap-1 ${
-                              exp.isPaid
+                              isPaid
                                 ? 'bg-zinc-100 hover:bg-zinc-200 text-zinc-700'
                                 : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs'
                             }`}
                           >
-                            {exp.isPaid ? 'Desfazer Baixa' : 'Dar Baixa / Pago'}
+                            {isPaid ? 'Desfazer Baixa' : 'Dar Baixa / Pago'}
                           </button>
 
                           <button
@@ -423,10 +535,10 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
         {/* Rodapé com Totalizadores */}
         <div className="p-4 bg-zinc-50 border-t border-zinc-200 flex flex-col sm:flex-row items-center justify-between text-xs text-zinc-600 gap-3">
           <span>
-            Mostrando <strong>{filteredExpenses.length}</strong> de <strong>{expenses.length}</strong> despesas
+            Mostrando <strong>{filteredExpenses.length}</strong> de <strong>{periodExpenses.length}</strong> despesas em {periodBounds.monthName}/{selectedYear}
           </span>
           <div className="flex items-center gap-4">
-            <span>Total Filtrado: <strong className="text-zinc-900 font-mono text-sm">R$ {filteredExpenses.reduce((acc, e) => acc + e.amount, 0).toFixed(2)}</strong></span>
+            <span>Total Filtrado: <strong className="text-zinc-900 font-mono text-sm">R$ {filteredExpenses.reduce((acc, item) => acc + item.expense.amount, 0).toFixed(2)}</strong></span>
           </div>
         </div>
 
@@ -445,7 +557,7 @@ export const ContrasAPagarView: React.FC<ContasAPagarViewProps> = ({
                   Confirmar Baixa de Despesa
                 </h3>
                 <p className="text-xs text-zinc-500">
-                  {baixaModalExpense.description}
+                  {baixaModalExpense.description} · Competência: <span className="font-semibold text-rose-800">{periodBounds.monthName}/{selectedYear}</span>
                 </p>
               </div>
             </div>

@@ -36,6 +36,17 @@ export interface EnrollmentScheduleSlot {
   instructorName: string; // ex: 'Dra. Ana Paula Rodrigues'
 }
 
+export interface MonthlyEnrollmentPaymentRecord {
+  periodKey: string; // 'YYYY-MM'
+  status: 'em_dia' | 'pendente' | 'atrasado';
+  originalFee?: number;
+  discountedFee?: number;
+  effectivePaidAmount?: number;
+  discountAmount?: number;
+  paymentDate?: string; // YYYY-MM-DD
+  paymentMethod?: PaymentMethod;
+}
+
 export interface Enrollment {
   modalityId: string;
   modalityName: string;
@@ -56,6 +67,7 @@ export interface Enrollment {
   paymentDate?: string;         // Data efetiva da baixa do pagamento
   discountAmount?: number;      // Valor do desconto concedido (monthlyFee - effectivePaidAmount)
   paymentMethod?: PaymentMethod; // Forma de pagamento registrada na baixa
+  monthlyPayments?: Record<string, MonthlyEnrollmentPaymentRecord>; // Histórico e baixas por competência (YYYY-MM)
 }
 
 export interface CompanyData {
@@ -109,6 +121,12 @@ export interface ExpenseCategory {
   name: string; // Centro de custo
 }
 
+export interface MonthlyExpensePaymentRecord {
+  periodKey: string; // 'YYYY-MM'
+  isPaid: boolean;
+  paymentDate?: string; // YYYY-MM-DD
+}
+
 export interface Expense {
   id: string;
   description: string;
@@ -120,6 +138,7 @@ export interface Expense {
   isPaid: boolean;
   type: ExpenseType;
   isRecurring: boolean;
+  monthlyPayments?: Record<string, MonthlyExpensePaymentRecord>; // Controle mensal para despesas recorrentes (YYYY-MM)
 }
 
 export interface MonthlyPayment {

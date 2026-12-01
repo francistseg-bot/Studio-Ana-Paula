@@ -25,6 +25,11 @@ import {
   CommissionOverridesMap
 } from '../../types/studio';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
+import {
+  getMonthCalendarBounds,
+  getSelectableYears,
+  MONTHS_PT_BR,
+} from '../../utils/financialPeriod';
 
 interface FecharComissaoModalProps {
   isOpen: boolean;
@@ -65,20 +70,8 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
   );
   const [activeView, setActiveView] = useState<'painel' | 'relatorio'>('painel');
 
-  const monthsList = [
-    { num: 1, name: 'Janeiro' },
-    { num: 2, name: 'Fevereiro' },
-    { num: 3, name: 'Março' },
-    { num: 4, name: 'Abril' },
-    { num: 5, name: 'Maio' },
-    { num: 6, name: 'Junho' },
-    { num: 7, name: 'Julho' },
-    { num: 8, name: 'Agosto' },
-    { num: 9, name: 'Setembro' },
-    { num: 10, name: 'Outubro' },
-    { num: 11, name: 'Novembro' },
-    { num: 12, name: 'Dezembro' },
-  ];
+  const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
+  const selectableYears = getSelectableYears(currentDate);
 
   const currentInstructor = instructors.find(i => i.id === selectedInstructorId) || instructors[0];
 
@@ -146,7 +139,7 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
       totalReplacementCommission: calculationData.totalReplacementCommission,
       totalFinalCommission: calculationData.totalFinalCommission,
       attendedStudents: calculationData.attendedStudents,
-      notes: `Fechamento de comissões de ${monthsList.find(m => m.num === selectedMonth)?.name}/${selectedYear}.`,
+      notes: `Fechamento de comissões de ${periodBounds.monthName}/${selectedYear} (${periodBounds.rangeLabel}).`,
     };
 
     onSaveClosing(newClosing);
@@ -162,11 +155,11 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
   };
 
   const handleExportCSV = () => {
-    const monthName = monthsList.find(m => m.num === selectedMonth)?.name;
+    const monthName = periodBounds.monthName;
     const rows = [
       ['STUDIO ANA PAULA RODRIGUES - DEMONSTRATIVO DE COMISSÃO DO PROFESSOR'],
       [`Professor(a): ${currentInstructor.name} (${currentInstructor.councilNumber})`],
-      [`Competência: ${monthName} / ${selectedYear}`],
+      [`Competência: ${monthName} / ${selectedYear} (${periodBounds.rangeLabel})`],
       [`Percentual Contratual: ${calculationData.commissionPercentage}%`],
       [`Data de Emissão: ${new Date().toLocaleDateString('pt-BR')}`],
       ['Status:', calculationData.isClosed ? 'COMISSÃO FECHADA E HOMOLOGADA' : 'PRÉVIA / PENDENTE DE FECHAMENTO'],
@@ -274,22 +267,25 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                 <Calendar className="w-3.5 h-3.5 text-zinc-400 ml-1" />
                 <select
                   value={selectedMonth}
-                  onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
+                  onChange={(e) => setSelectedMonth(parseInt(e.target.value, 10))}
                   className="bg-transparent font-semibold text-zinc-800 text-xs focus:outline-none"
                 >
-                  {monthsList.map(m => (
+                  {MONTHS_PT_BR.map(m => (
                     <option key={m.num} value={m.num}>{m.name}</option>
                   ))}
                 </select>
                 <select
                   value={selectedYear}
-                  onChange={(e) => setSelectedYear(parseInt(e.target.value))}
+                  onChange={(e) => setSelectedYear(parseInt(e.target.value, 10))}
                   className="bg-transparent font-semibold text-zinc-800 text-xs focus:outline-none border-l border-zinc-200 pl-1.5"
                 >
-                  <option value={2025}>2025</option>
-                  <option value={2026}>2026</option>
-                  <option value={2027}>2027</option>
+                  {selectableYears.map(yr => (
+                    <option key={yr} value={yr}>{yr}</option>
+                  ))}
                 </select>
+                <span className="hidden sm:inline text-[10px] font-mono text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-lg ml-1">
+                  {periodBounds.rangeLabel}
+                </span>
               </div>
             </div>
 
@@ -487,7 +483,8 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                   <span className="font-bold block text-zinc-900 text-xs uppercase">
                     Demonstrativo de Comissão
                   </span>
-                  <span>Competência: {monthsList.find(m => m.num === selectedMonth)?.name} / {selectedYear}</span>
+                  <span>Competência: {periodBounds.monthName} / {selectedYear}</span>
+                  <span className="block text-[10px] text-zinc-500">Período: {periodBounds.rangeLabel}</span>
                 </div>
               </div>
 

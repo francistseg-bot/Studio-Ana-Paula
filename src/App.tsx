@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { DashboardOverview } from './components/DashboardOverview';
 import { EmpresaView } from './components/Cadastros/EmpresaView';
@@ -37,7 +37,9 @@ import {
   MonthlyCommissionClosing,
   PaymentMethod,
   CommissionOverridesMap,
-  StudentCommissionOverride
+  StudentCommissionOverride,
+  MonthlyEnrollmentPaymentRecord,
+  MonthlyExpensePaymentRecord
 } from './types/studio';
 
 import { 
@@ -54,9 +56,16 @@ import {
   setStudioData
 } from './data/studioData';
 import { toLocalIsoDate } from './utils/agendaProjection';
-import { getCycleDueDateIso, getEffectiveBillingStatus } from './utils/billingStatus';
+import {
+  getCycleDueDateIso,
+  getEffectiveBillingStatus,
+  getEffectiveBillingStatusForPeriod,
+  getEffectiveExpenseStatusForPeriod,
+  getPeriodDueDateIso,
+} from './utils/billingStatus';
 import { getEnrollmentSlots } from './utils/enrollmentSchedule';
 import { getEnrollmentDiscountedFee, getEnrollmentOriginalFee } from './utils/enrollmentPricing';
+import { getPeriodKey } from './utils/financialPeriod';
 import {
   canAccessTab,
   canCloseInstructorCommissions,
@@ -348,6 +357,139 @@ export default function App() {
     }
   }, [currentUser, currentTab]);
 
+  // Virada automática de mês: arquiva baixas de meses anteriores em monthlyPayments e zera os status para o mês vigente
+  const normalizedRolloverStudentsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const today = new Date();
+    const todayIso = toLocalIsoDate(today);
+    const todayYm = todayIso.slice(0, 7);
+    const curMonth = today.getMonth() + 1;
+    const curYear = today.getFullYear();
+
+    const studentsToUpdate: Student[] = [];
+    const nextStudents = students.map((s) => {
+      if (!s.enrollment) return s;
+      const enr = s.enrollment;
+      const prevPaidYm =
+        enr.paymentDate && /^\d{4}-\d{2}/.test(enr.paymentDate)
+          ? enr.paymentDate.slice(0, 7)
+          : '';
+      const hasStalePaidFlag =
+        enr.paymentStatus === 'em_dia' &&
+        Boolean(prevPaidYm) &&
+        prevPaidYm < todayYm;
+
+      const curDueDateIso = getPeriodDueDateIso(enr.dueDay, curMonth, curYear);
+      const hasCurrentRecord = Boolean(enr.monthlyPayments?.[todayYm]);
+      const needsOverdueSync =
+        !hasCurrentRecord &&
+        enr.paymentStatus === 'pendente' &&
+        todayIso > curDueDateIso;
+
+      if (!hasStalePaidFlag && !needsOverdueSync) return s;
+
+      const guardKey = `${s.id}@${todayYm}@${hasStalePaidFlag ? 'paidReset' : 'overdue'}`;
+      if (normalizedRolloverStudentsRef.current.has(guardKey)) return s;
+      normalizedRolloverStudentsRef.current.add(guardKey);
+
+      const nextMonthlyPayments: Record<string, MonthlyEnrollmentPaymentRecord> = {
+        ...(enr.monthlyPayments || {}),
+      };
+
+      if (hasStalePaidFlag && prevPaidYm && !nextMonthlyPayments[prevPaidYm]) {
+        nextMonthlyPayments[prevPaidYm] = {
+          periodKey: prevPaidYm,
+          status: 'em_dia',
+          originalFee: getEnrollmentOriginalFee(enr),
+          discountedFee: getEnrollmentDiscountedFee(enr),
+          effectivePaidAmount: enr.effectivePaidAmount ?? getEnrollmentDiscountedFee(enr),
+          discountAmount: enr.discountAmount,
+          paymentDate: enr.paymentDate,
+          paymentMethod: enr.paymentMethod,
+        };
+      }
+
+      const currentMonthRecord = nextMonthlyPayments[todayYm];
+      const nextCurrentStatus: 'em_dia' | 'pendente' | 'atrasado' =
+        currentMonthRecord?.status === 'em_dia'
+          ? 'em_dia'
+          : todayIso > curDueDateIso
+          ? 'atrasado'
+          : 'pendente';
+
+      const updated: Student = {
+        ...s,
+        enrollment: {
+          ...enr,
+          monthlyPayments: nextMonthlyPayments,
+          paymentStatus: nextCurrentStatus,
+          effectivePaidAmount:
+            nextCurrentStatus === 'em_dia' ? currentMonthRecord?.effectivePaidAmount : undefined,
+          paymentDate:
+            nextCurrentStatus === 'em_dia' ? currentMonthRecord?.paymentDate : undefined,
+          discountAmount:
+            nextCurrentStatus === 'em_dia' ? currentMonthRecord?.discountAmount : undefined,
+          paymentMethod:
+            nextCurrentStatus === 'em_dia' ? currentMonthRecord?.paymentMethod : undefined,
+        },
+      };
+      studentsToUpdate.push(updated);
+      return updated;
+    });
+
+    if (studentsToUpdate.length > 0) {
+      setStudents(nextStudents);
+      saveMultipleDocuments('students', studentsToUpdate);
+    }
+  }, [students]);
+
+  // Virada automática de mês para Contas a Pagar fixas recorrentes
+  const normalizedRolloverExpensesRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const todayIso = toLocalIsoDate(new Date());
+    const todayYm = todayIso.slice(0, 7);
+
+    const expensesToUpdate: Expense[] = [];
+    const nextExpenses = expenses.map((exp) => {
+      if (!exp.isRecurring || exp.type !== 'fixa' || !exp.isPaid) return exp;
+      const prevPaidYm =
+        exp.paymentDate && /^\d{4}-\d{2}/.test(exp.paymentDate)
+          ? exp.paymentDate.slice(0, 7)
+          : (exp.dueDate || '').slice(0, 7);
+      if (!prevPaidYm || prevPaidYm >= todayYm) return exp;
+
+      const guardKey = `${exp.id}@${todayYm}`;
+      if (normalizedRolloverExpensesRef.current.has(guardKey)) return exp;
+      normalizedRolloverExpensesRef.current.add(guardKey);
+
+      const nextMonthlyPayments: Record<string, MonthlyExpensePaymentRecord> = {
+        ...(exp.monthlyPayments || {}),
+      };
+      if (!nextMonthlyPayments[prevPaidYm]) {
+        nextMonthlyPayments[prevPaidYm] = {
+          periodKey: prevPaidYm,
+          isPaid: true,
+          paymentDate: exp.paymentDate,
+        };
+      }
+
+      const currentRec = nextMonthlyPayments[todayYm];
+      const updated: Expense = {
+        ...exp,
+        monthlyPayments: nextMonthlyPayments,
+        isPaid: Boolean(currentRec?.isPaid),
+        paymentDate: currentRec?.isPaid ? currentRec.paymentDate : undefined,
+      };
+      expensesToUpdate.push(updated);
+      return updated;
+    });
+
+    if (expensesToUpdate.length > 0) {
+      setExpenses(nextExpenses);
+      saveMultipleDocuments('expenses', expensesToUpdate);
+    }
+  }, [expenses]);
+
   // Handlers de Autenticação / Sessão
   const handleLogin = (user: UserAccount) => {
     setCurrentUser(user);
@@ -562,56 +704,148 @@ export default function App() {
     studentId: string,
     paidAmount?: number,
     paymentDate?: string,
-    paymentMethod?: PaymentMethod
+    paymentMethod?: PaymentMethod,
+    targetPeriod?: { month: number; year: number }
   ) => {
-    const todayIso = toLocalIsoDate(new Date());
+    const now = new Date();
+    const todayIso = toLocalIsoDate(now);
+    const todayYm = todayIso.slice(0, 7);
+    const periodMonth = targetPeriod?.month || now.getMonth() + 1;
+    const periodYear = targetPeriod?.year || now.getFullYear();
+    const periodKey = getPeriodKey(periodMonth, periodYear);
+    const isCurrentMonthPeriod = periodKey === todayYm;
+
+    const buildUpdatedEnrollment = (s: Student) => {
+      const enr = s.enrollment!;
+      const billing = getEffectiveBillingStatusForPeriod(
+        enr,
+        periodMonth,
+        periodYear,
+        s.createdAt,
+        now
+      );
+      const isCurrentlyPaid = billing.status === 'pago';
+      const originalFee = getEnrollmentOriginalFee(enr);
+      const discountedFee = getEnrollmentDiscountedFee(enr);
+
+      const nextMonthlyPayments: Record<string, MonthlyEnrollmentPaymentRecord> = {
+        ...(enr.monthlyPayments || {}),
+      };
+
+      // Preserva histórico legado anterior caso ainda não tenha sido gravado em monthlyPayments
+      if (
+        enr.paymentStatus === 'em_dia' &&
+        enr.paymentDate &&
+        /^\d{4}-\d{2}/.test(enr.paymentDate)
+      ) {
+        const legacyYm = enr.paymentDate.slice(0, 7);
+        if (legacyYm !== periodKey && !nextMonthlyPayments[legacyYm]) {
+          nextMonthlyPayments[legacyYm] = {
+            periodKey: legacyYm,
+            status: 'em_dia',
+            originalFee,
+            discountedFee,
+            effectivePaidAmount: enr.effectivePaidAmount ?? discountedFee,
+            discountAmount: enr.discountAmount,
+            paymentDate: enr.paymentDate,
+            paymentMethod: enr.paymentMethod,
+          };
+        }
+      }
+
+      let periodRecord: MonthlyEnrollmentPaymentRecord;
+
+      if (paidAmount !== undefined) {
+        const finalDate = paymentDate || todayIso;
+        const discount = Math.max(0, originalFee - paidAmount);
+        const finalMethod = paymentMethod || billing.paymentMethod || 'Pix';
+        periodRecord = {
+          periodKey,
+          status: 'em_dia',
+          originalFee,
+          discountedFee,
+          effectivePaidAmount: paidAmount,
+          discountAmount: discount,
+          paymentDate: finalDate,
+          paymentMethod: finalMethod,
+        };
+      } else if (isCurrentlyPaid) {
+        const unpaidStatus = todayIso > billing.dueDateIso ? 'atrasado' : 'pendente';
+        periodRecord = {
+          periodKey,
+          status: unpaidStatus,
+          originalFee,
+          discountedFee,
+        };
+      } else {
+        const defaultPaid = discountedFee;
+        const discount = Math.max(0, originalFee - defaultPaid);
+        const finalMethod = paymentMethod || 'Pix';
+        periodRecord = {
+          periodKey,
+          status: 'em_dia',
+          originalFee,
+          discountedFee,
+          effectivePaidAmount: defaultPaid,
+          discountAmount: discount,
+          paymentDate: todayIso,
+          paymentMethod: finalMethod,
+        };
+      }
+
+      nextMonthlyPayments[periodKey] = periodRecord;
+
+      // Sincroniza campos de resumo para a competência vigente
+      const currentEval = getEffectiveBillingStatusForPeriod(
+        { ...enr, monthlyPayments: nextMonthlyPayments },
+        now.getMonth() + 1,
+        now.getFullYear(),
+        s.createdAt,
+        now
+      );
+
+      const topLevelStatus: 'em_dia' | 'pendente' | 'atrasado' = isCurrentMonthPeriod
+        ? periodRecord.status
+        : currentEval.status === 'pago'
+        ? 'em_dia'
+        : currentEval.status === 'vencido'
+        ? 'atrasado'
+        : 'pendente';
+
+      return {
+        ...enr,
+        monthlyPayments: nextMonthlyPayments,
+        paymentStatus: topLevelStatus,
+        effectivePaidAmount: isCurrentMonthPeriod
+          ? periodRecord.effectivePaidAmount
+          : currentEval.status === 'pago'
+          ? currentEval.effectivePaidAmount
+          : undefined,
+        paymentDate: isCurrentMonthPeriod
+          ? periodRecord.paymentDate
+          : currentEval.status === 'pago'
+          ? currentEval.paymentDate
+          : undefined,
+        discountAmount: isCurrentMonthPeriod
+          ? periodRecord.discountAmount
+          : currentEval.status === 'pago'
+          ? currentEval.discountAmount
+          : undefined,
+        paymentMethod: isCurrentMonthPeriod
+          ? periodRecord.paymentMethod
+          : currentEval.status === 'pago'
+          ? currentEval.paymentMethod
+          : undefined,
+      };
+    };
+
     let studentToSave: Student | null = null;
     setStudents((prev) =>
       prev.map((s) => {
         if (s.id === studentId && s.enrollment) {
-          const billing = getEffectiveBillingStatus(s.enrollment, s.createdAt);
-          const isCurrentlyPaid = billing.status === 'pago';
-          let nextStatus: 'em_dia' | 'pendente' | 'atrasado' = 'em_dia';
-          let finalPaidAmount: number | undefined = undefined;
-          let finalPaymentDate: string | undefined = undefined;
-          let discount: number | undefined = undefined;
-          let finalPaymentMethod: PaymentMethod | undefined = undefined;
-
-          if (paidAmount !== undefined) {
-            // Efetivação explícita de baixa (com ou sem desconto)
-            nextStatus = 'em_dia';
-            finalPaidAmount = paidAmount;
-            finalPaymentDate = paymentDate || todayIso;
-            discount = Math.max(0, getEnrollmentOriginalFee(s.enrollment) - paidAmount);
-            finalPaymentMethod = paymentMethod || s.enrollment.paymentMethod || 'Pix';
-          } else {
-            // Alternância manual simples de status
-            if (isCurrentlyPaid) {
-              // Estornado: volta para atrasado apenas se já passou do vencimento; senão fica pendente (A Vencer)
-              nextStatus = todayIso > billing.dueDateIso ? 'atrasado' : 'pendente';
-              finalPaidAmount = undefined;
-              finalPaymentDate = undefined;
-              discount = undefined;
-              finalPaymentMethod = undefined;
-            } else {
-              nextStatus = 'em_dia';
-              finalPaidAmount = s.enrollment.effectivePaidAmount ?? getEnrollmentDiscountedFee(s.enrollment);
-              finalPaymentDate = todayIso;
-              discount = Math.max(0, getEnrollmentOriginalFee(s.enrollment) - finalPaidAmount);
-              finalPaymentMethod = paymentMethod || s.enrollment.paymentMethod;
-            }
-          }
-
           const updated: Student = {
             ...s,
-            enrollment: {
-              ...s.enrollment,
-              paymentStatus: nextStatus,
-              effectivePaidAmount: finalPaidAmount,
-              paymentDate: finalPaymentDate,
-              discountAmount: discount,
-              paymentMethod: finalPaymentMethod,
-            },
+            enrollment: buildUpdatedEnrollment(s),
           };
           studentToSave = updated;
           return updated;
@@ -625,42 +859,9 @@ export default function App() {
     }
 
     if (selectedStudent && selectedStudent.id === studentId && selectedStudent.enrollment) {
-      const billing = getEffectiveBillingStatus(selectedStudent.enrollment, selectedStudent.createdAt);
-      const isCurrentlyPaid = billing.status === 'pago';
-      let nextStatus: 'em_dia' | 'pendente' | 'atrasado' = 'em_dia';
-      let finalPaidAmount: number | undefined = undefined;
-      let finalPaymentDate: string | undefined = undefined;
-      let discount: number | undefined = undefined;
-      let finalPaymentMethod: PaymentMethod | undefined = undefined;
-
-      if (paidAmount !== undefined) {
-        nextStatus = 'em_dia';
-        finalPaidAmount = paidAmount;
-        finalPaymentDate = paymentDate || todayIso;
-        discount = Math.max(0, getEnrollmentOriginalFee(selectedStudent.enrollment) - paidAmount);
-        finalPaymentMethod = paymentMethod || selectedStudent.enrollment.paymentMethod || 'Pix';
-      } else if (isCurrentlyPaid) {
-        nextStatus = todayIso > billing.dueDateIso ? 'atrasado' : 'pendente';
-      } else {
-        nextStatus = 'em_dia';
-        finalPaidAmount =
-          selectedStudent.enrollment.effectivePaidAmount ??
-          getEnrollmentDiscountedFee(selectedStudent.enrollment);
-        finalPaymentDate = todayIso;
-        discount = Math.max(0, getEnrollmentOriginalFee(selectedStudent.enrollment) - finalPaidAmount);
-        finalPaymentMethod = paymentMethod || selectedStudent.enrollment.paymentMethod;
-      }
-
       setSelectedStudent({
         ...selectedStudent,
-        enrollment: {
-          ...selectedStudent.enrollment,
-          paymentStatus: nextStatus,
-          effectivePaidAmount: finalPaidAmount,
-          paymentDate: finalPaymentDate,
-          discountAmount: discount,
-          paymentMethod: finalPaymentMethod,
-        },
+        enrollment: buildUpdatedEnrollment(selectedStudent),
       });
     }
   };
@@ -1101,14 +1302,33 @@ export default function App() {
                 setExpenses(prev => [exp, ...prev]);
                 saveDocument('expenses', exp);
               }}
-              onTogglePaid={(id, effectiveDate) => {
+              onTogglePaid={(id, effectiveDate, targetPeriod) => {
+                const now = new Date();
+                const todayIso = toLocalIsoDate(now);
+                const todayYm = todayIso.slice(0, 7);
+                const periodMonth = targetPeriod?.month || now.getMonth() + 1;
+                const periodYear = targetPeriod?.year || now.getFullYear();
+                const periodKey = getPeriodKey(periodMonth, periodYear);
+
                 setExpenses(prev => prev.map(e => {
                   if (e.id === id) {
-                    const willBePaid = !e.isPaid;
-                    const updated = {
+                    const periodEval = getEffectiveExpenseStatusForPeriod(e, periodMonth, periodYear, now);
+                    const willBePaid = !periodEval.isPaid;
+                    const resolvedPayDate = willBePaid ? (effectiveDate || todayIso) : undefined;
+                    const nextMonthlyPayments: Record<string, MonthlyExpensePaymentRecord> = {
+                      ...(e.monthlyPayments || {}),
+                      [periodKey]: {
+                        periodKey,
+                        isPaid: willBePaid,
+                        paymentDate: resolvedPayDate,
+                      },
+                    };
+                    const isCurrentMonthOrOneOff = !e.isRecurring || e.type !== 'fixa' || periodKey === todayYm;
+                    const updated: Expense = {
                       ...e,
-                      isPaid: willBePaid,
-                      paymentDate: willBePaid ? (effectiveDate || new Date().toISOString().split('T')[0]) : undefined
+                      monthlyPayments: nextMonthlyPayments,
+                      isPaid: isCurrentMonthOrOneOff ? willBePaid : e.isPaid,
+                      paymentDate: isCurrentMonthOrOneOff ? resolvedPayDate : e.paymentDate,
                     };
                     saveDocument('expenses', updated);
                     return updated;
@@ -1127,8 +1347,8 @@ export default function App() {
             <ContasAReceberView
               students={students}
               instructors={instructors}
-              onTogglePaid={(studentId, paidAmount, paymentDate, paymentMethod) =>
-                handleTogglePaymentStatus(studentId, paidAmount, paymentDate, paymentMethod)
+              onTogglePaid={(studentId, paidAmount, paymentDate, paymentMethod, targetPeriod) =>
+                handleTogglePaymentStatus(studentId, paidAmount, paymentDate, paymentMethod, targetPeriod)
               }
               onUpdateFee={(studentId, newFee, dueDay, discountConfig) => {
                 const todayIso = toLocalIsoDate(new Date());

@@ -319,7 +319,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {hasAnyFinanceiro && (
               <>
                 <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400 mt-4">
-                  Financeiro
+                  4. Financeiro
                 </div>
                 <div className="space-y-1">
                   {canPagar && (

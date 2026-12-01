@@ -42,7 +42,6 @@ import {
 import {
   getEnrollmentDiscountedFee,
   getEnrollmentOriginalFee,
-  getEnrollmentPaidAmount,
   getEnrollmentRecurringDiscountPercent,
   hasEnrollmentRecurringDiscount,
 } from '../utils/enrollmentPricing';
@@ -133,9 +132,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
   );
 
-  const totalUpToDateAmount = upToDateStudents.reduce(
-    (acc, s) => acc + getEnrollmentPaidAmount(s.enrollment), 0
-  );
+  const totalUpToDateAmount = upToDateStudents.reduce((acc, s) => {
+    const billing = getEffectiveBillingStatus(s.enrollment!, s.createdAt);
+    return acc + (billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(s.enrollment));
+  }, 0);
 
   const visibleKpiCount = 3 + (canFinanceiro ? 2 : 0) + (ownCommissionCalc ? 1 : 0);
 

@@ -93,6 +93,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'em_dia' | 'pendente' | 'atrasado'>(
     initialFilter?.paymentStatus || 'all'
   );
+  const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
 
   // Modal: Novo Aluno + Matrícula na mesma tela
   const [isAddStudentOpen, setIsAddStudentOpen] = useState(false);
@@ -466,6 +467,25 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         isPaid && resolvedPaidAmount !== undefined
           ? roundCurrency(Math.max(0, monthlyFeeVal - resolvedPaidAmount))
           : undefined;
+      const resolvedPaymentDate = isPaid ? (existingEnr?.paymentDate || todayIso) : undefined;
+      const resolvedPaymentMethod = isPaid ? existingEnr?.paymentMethod : undefined;
+
+      const targetYm = dueDateIso.slice(0, 7);
+      const nextMonthlyPayments = { ...(existingEnr?.monthlyPayments || {}) };
+      nextMonthlyPayments[targetYm] = {
+        periodKey: targetYm,
+        status: normalizedStatus,
+        originalFee: monthlyFeeVal,
+        discountedFee: pricingPreview.discountedFee,
+        ...(isPaid
+          ? {
+              effectivePaidAmount: resolvedPaidAmount,
+              discountAmount: resolvedDiscountAmount,
+              paymentDate: resolvedPaymentDate,
+              paymentMethod: resolvedPaymentMethod,
+            }
+          : {}),
+      };
 
       enrollmentData = {
         ...(existingEnr || {}),
@@ -487,10 +507,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         dueDay: parsedDueDay,
         paymentStatus: normalizedStatus,
         startDate: effectiveStart,
-        paymentDate: isPaid ? (existingEnr?.paymentDate || todayIso) : undefined,
+        paymentDate: resolvedPaymentDate,
         effectivePaidAmount: resolvedPaidAmount,
         discountAmount: resolvedDiscountAmount,
-        paymentMethod: isPaid ? existingEnr?.paymentMethod : undefined,
+        paymentMethod: resolvedPaymentMethod,
+        monthlyPayments: nextMonthlyPayments,
       };
     }
 
@@ -567,6 +588,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     }
 
     return matchesSearch && matchesStatus && matchesPayment;
+  }).sort((a, b) => {
+    const cmp = a.name.trim().localeCompare(b.name.trim(), 'pt-BR', { sensitivity: 'base' });
+    return sortOrder === 'asc' ? cmp : -cmp;
   });
 
   return (
@@ -694,7 +718,19 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-zinc-50/80 border-b border-zinc-200 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
-                <th className="px-4 py-3">Foto / Aluno</th>
+                <th className="px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'))}
+                    className="inline-flex items-center gap-1.5 hover:text-zinc-900 transition-colors cursor-pointer uppercase"
+                    title="Alternar ordenação alfabética (A–Z / Z–A)"
+                  >
+                    <span>Foto / Aluno</span>
+                    <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200/70 text-[10px] font-mono font-bold">
+                      {sortOrder === 'asc' ? 'A→Z' : 'Z→A'}
+                    </span>
+                  </button>
+                </th>
                 <th className="px-4 py-3">Endereço & E-mail</th>
                 <th className="px-4 py-3">Matrícula & Horário</th>
                 <th className="px-4 py-3">Professor</th>
