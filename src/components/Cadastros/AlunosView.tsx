@@ -50,6 +50,7 @@ import {
   hasEnrollmentRecurringDiscount,
   roundCurrency,
 } from '../../utils/enrollmentPricing';
+import { calculateStudioTenure } from '../../utils/studentTenure';
 
 const WEEKDAY_ORDER = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
@@ -810,6 +811,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                 </th>
                 <th className="px-4 py-3">Endereço & E-mail</th>
                 <th className="px-4 py-3">Matrícula & Horário</th>
+                <th className="px-4 py-3">Tempo no Studio</th>
                 <th className="px-4 py-3">Professor</th>
                 {canViewFinancialInfo && (
                   <th className="px-4 py-3 text-center">Mensalidade</th>
@@ -822,7 +824,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             <tbody className="divide-y divide-zinc-100">
               {filteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={canViewFinancialInfo ? 6 : 5} className="px-4 py-8 text-center text-zinc-400 italic">
+                  <td colSpan={canViewFinancialInfo ? 7 : 6} className="px-4 py-8 text-center text-zinc-400 italic">
                     Nenhum aluno encontrado com os filtros selecionados.
                   </td>
                 </tr>
@@ -961,6 +963,41 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             <BookmarkCheck className="w-3.5 h-3.5" />
                             <span>+ Vincular Matrícula</span>
                           </button>
+                        )}
+                      </td>
+
+                      {/* Tempo no Studio */}
+                      <td className="px-4 py-3.5">
+                        {student.enrollment ? (
+                          (() => {
+                            const tenure = calculateStudioTenure(student.enrollment.startDate);
+                            if (!tenure) {
+                              return (
+                                <span className="text-[11px] text-zinc-400 italic">
+                                  Início não informado
+                                </span>
+                              );
+                            }
+                            return (
+                              <div className="whitespace-nowrap">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
+                                    tenure.isFuture
+                                      ? 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                                      : 'bg-teal-50 text-teal-800 border border-teal-200/70'
+                                  }`}
+                                >
+                                  <Clock className="w-3 h-3 shrink-0" />
+                                  <span>{tenure.label}</span>
+                                </span>
+                                <span className="text-[10px] text-zinc-500 font-mono block mt-1">
+                                  Início: {tenure.startFormatted}
+                                </span>
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          <span className="text-zinc-400 italic">-</span>
                         )}
                       </td>
 

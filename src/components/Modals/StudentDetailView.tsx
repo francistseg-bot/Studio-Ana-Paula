@@ -15,7 +15,8 @@ import {
   Mail,
   FileCheck,
   UserX,
-  UserCheck
+  UserCheck,
+  Clock
 } from 'lucide-react';
 import { Student } from '../../types/studio';
 import { getEffectiveBillingStatus } from '../../utils/billingStatus';
@@ -31,6 +32,7 @@ import {
   getEnrollmentRecurringDiscountPercent,
   hasEnrollmentRecurringDiscount,
 } from '../../utils/enrollmentPricing';
+import { calculateStudioTenure } from '../../utils/studentTenure';
 
 interface StudentDetailViewProps {
   student: Student;
@@ -362,6 +364,26 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
                   </strong>
                 </div>
               )}
+
+              {(() => {
+                const tenure = calculateStudioTenure(student.enrollment.startDate);
+                if (!tenure) return null;
+                return (
+                  <div className="col-span-2 pt-1 border-t border-teal-200/50 flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                      <span className="text-zinc-500 block">Tempo no Studio:</span>
+                      <span className="inline-flex items-center gap-1 font-bold text-teal-900 mt-0.5">
+                        <Clock className="w-3 h-3 text-teal-700" />
+                        <span>{tenure.label}</span>
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-zinc-500 block">Início da Matrícula:</span>
+                      <strong className="font-mono text-zinc-800">{tenure.startFormatted}</strong>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Toggle Payment Action */}
