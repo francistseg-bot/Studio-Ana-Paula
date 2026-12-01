@@ -34,6 +34,14 @@ import { EditarComissaoAlunosModal } from './EditarComissaoAlunosModal';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
 import { getEffectiveBillingStatus } from '../../utils/billingStatus';
 import { formatEnrollmentInstructorsSummary } from '../../utils/enrollmentSchedule';
+import {
+  getEnrollmentDiscountedFee,
+  getEnrollmentOriginalFee,
+  getEnrollmentPaidAmount,
+  getEnrollmentRecurringDiscountPercent,
+  hasEnrollmentRecurringDiscount,
+  roundCurrency,
+} from '../../utils/enrollmentPricing';
 
 interface DREViewProps {
   students: Student[];
@@ -94,35 +102,33 @@ export const DREView: React.FC<DREViewProps> = ({
   // Filtro de alunos ativos com matrícula no período
   const activeStudents = students.filter(s => s.status === 'ativo' && s.enrollment);
 
-  // 1. Faturamento Total Previsto
-  const totalFaturamentoPrevisto = activeStudents.reduce(
-    (acc, s) => acc + (s.enrollment?.monthlyFee || 0), 0
+  // 1. Faturamento Integral (Valor Original das Modalidades — Base de Comissão)
+  const totalFaturamentoIntegral = activeStudents.reduce(
+    (acc, s) => acc + getEnrollmentOriginalFee(s.enrollment), 0
   );
 
-  // 2. Faturamento Recebido (Em Dia / Pago) - CONSIDERANDO DESCONTOS EFETIVOS
+  // 2. Faturamento Recebido (Em Dia / Pago) - CONSIDERANDO DESCONTOS RECORRENTES E PONTUAIS
   const alunosRecebidos = activeStudents.filter(
     s => getEffectiveBillingStatus(s.enrollment!, s.createdAt).status === 'pago'
   );
-  const totalRecebidos = alunosRecebidos.reduce((acc, s) => {
-    const paid = s.enrollment?.effectivePaidAmount !== undefined
-      ? s.enrollment.effectivePaidAmount
-      : (s.enrollment?.monthlyFee || 0);
-    return acc + paid;
-  }, 0);
+  const totalRecebidos = alunosRecebidos.reduce(
+    (acc, s) => acc + getEnrollmentPaidAmount(s.enrollment), 0
+  );
 
-  // Total de Descontos Comerciais Concedidos no Período
-  const totalDescontosConcedidos = alunosRecebidos.reduce((acc, s) => {
-    const fee = s.enrollment?.monthlyFee || 0;
-    const paid = s.enrollment?.effectivePaidAmount !== undefined ? s.enrollment.effectivePaidAmount : fee;
-    return acc + Math.max(0, fee - paid);
-  }, 0);
-
-  // 3. Ainda Pendentes (A Vencer + Vencidos)
+  // 3. Ainda Pendentes (A Vencer + Vencidos, já considerando desconto recorrente da matrícula)
   const alunosPendentes = activeStudents.filter(
     s => getEffectiveBillingStatus(s.enrollment!, s.createdAt).status !== 'pago'
   );
   const totalPendentes = alunosPendentes.reduce(
-    (acc, s) => acc + (s.enrollment?.monthlyFee || 0), 0
+    (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
+  );
+
+  // 4. Faturamento Previsto Líquido de Descontos (Recebidos Efetivos + Pendentes a Receber)
+  const totalFaturamentoPrevisto = roundCurrency(totalRecebidos + totalPendentes);
+
+  // Total de Descontos Comerciais Concedidos no Período (recorrentes + pontuais na baixa)
+  const totalDescontosConcedidos = roundCurrency(
+    Math.max(0, totalFaturamentoIntegral - totalFaturamentoPrevisto)
   );
 
   // 4. Comissões dos Professores (Calculada sobre valor integral + ajustes por aluno pré-fechamento + fechamentos homologados)
@@ -196,11 +202,12 @@ export const DREView: React.FC<DREViewProps> = ({
         ['Data de Emissão:', new Date().toLocaleDateString('pt-BR')],
         [''],
         ['RUBRICA FINANCEIRA', 'VALOR (R$)', 'PERCENTUAL (%)'],
-        ['(+) Faturamento Total Previsto (Contratos Integrais)', totalFaturamentoPrevisto.toFixed(2), '100%'],
-        ['   - Recebidos Efetivos no Caixa (Em Dia)', totalRecebidos.toFixed(2), `${((totalRecebidos/totalFaturamentoPrevisto)*100 || 0).toFixed(1)}%`],
+        ['(+) Faturamento Previsto (Líquido de Descontos)', totalFaturamentoPrevisto.toFixed(2), '100%'],
         ...(totalDescontosConcedidos > 0 ? [
-          ['   - Descontos Comerciais Concedidos', `-${totalDescontosConcedidos.toFixed(2)}`, '']
+          ['   - Valor Integral de Tabela (Base de Comissão)', totalFaturamentoIntegral.toFixed(2), ''],
+          ['   - Descontos Concedidos (Matrícula / Baixa)', `-${totalDescontosConcedidos.toFixed(2)}`, '']
         ] : []),
+        ['   - Recebidos Efetivos no Caixa (Em Dia)', totalRecebidos.toFixed(2), `${((totalRecebidos/totalFaturamentoPrevisto)*100 || 0).toFixed(1)}%`],
         ['   - Pendentes / Em Atraso', totalPendentes.toFixed(2), `${((totalPendentes/totalFaturamentoPrevisto)*100 || 0).toFixed(1)}%`],
         ['(-) Despesas Operacionais Totais', totalDespesasGeral.toFixed(2), `${((totalDespesasGeral/totalFaturamentoPrevisto)*100 || 0).toFixed(1)}%`],
         ['   - Despesas Efetivamente Pagas', totalDespesasPagas.toFixed(2), ''],
@@ -353,6 +360,7 @@ export const DREView: React.FC<DREViewProps> = ({
               </div>
               <p className="text-[10px] text-teal-700 font-medium mt-1">
                 {activeStudents.length} mensalidades
+                {totalDescontosConcedidos > 0 ? ` · Orig: R$ ${totalFaturamentoIntegral.toFixed(2)}` : ''}
               </p>
             </div>
             <div className="mt-3 pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px] text-teal-700 font-semibold">
@@ -672,11 +680,10 @@ export const DREView: React.FC<DREViewProps> = ({
                     </tr>
                   ) : (
                     alunosRecebidos.map(st => {
-                      const fee = st.enrollment?.monthlyFee || 0;
-                      const paid = st.enrollment?.effectivePaidAmount !== undefined 
-                        ? st.enrollment.effectivePaidAmount 
-                        : fee;
-                      const discount = Math.max(0, fee - paid);
+                      const fee = getEnrollmentOriginalFee(st.enrollment);
+                      const paid = getEnrollmentPaidAmount(st.enrollment);
+                      const discount = roundCurrency(Math.max(0, fee - paid));
+                      const recPct = getEnrollmentRecurringDiscountPercent(st.enrollment);
 
                       return (
                         <tr key={st.id} className="hover:bg-zinc-50/50">
@@ -687,7 +694,7 @@ export const DREView: React.FC<DREViewProps> = ({
                           <td className="p-2.5 font-mono">
                             {discount > 0 ? (
                               <span className="font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200/60">
-                                - R$ {discount.toFixed(2)}
+                                - R$ {discount.toFixed(2)}{recPct > 0 ? ` (-${recPct}%)` : ''}
                               </span>
                             ) : (
                               <span className="text-zinc-400">Sem desconto</span>
@@ -734,6 +741,14 @@ export const DREView: React.FC<DREViewProps> = ({
                     const billing = st.enrollment
                       ? getEffectiveBillingStatus(st.enrollment, st.createdAt)
                       : null;
+                    const originalFee = getEnrollmentOriginalFee(st.enrollment);
+                    const isPaidRow = billing?.status === 'pago';
+                    const displayFee = isPaidRow
+                      ? getEnrollmentPaidAmount(st.enrollment)
+                      : getEnrollmentDiscountedFee(st.enrollment);
+                    const hasRecDiscount = hasEnrollmentRecurringDiscount(st.enrollment);
+                    const recPct = getEnrollmentRecurringDiscountPercent(st.enrollment);
+
                     return (
                       <tr key={st.id} className="hover:bg-zinc-50/50">
                         <td className="p-2.5 font-bold text-zinc-900">{st.name}</td>
@@ -755,8 +770,20 @@ export const DREView: React.FC<DREViewProps> = ({
                               : 'Recebido'}
                           </span>
                         </td>
-                        <td className="p-2.5 font-mono font-bold text-zinc-900">
-                          R$ {st.enrollment?.monthlyFee.toFixed(2)}
+                        <td className="p-2.5 font-mono">
+                          <div className="font-bold text-zinc-900">
+                            R$ {displayFee.toFixed(2)}
+                          </div>
+                          {(hasRecDiscount || displayFee < originalFee) && (
+                            <div className="text-[10px] text-zinc-500 flex items-center gap-1">
+                              <span className="line-through">R$ {originalFee.toFixed(2)}</span>
+                              {hasRecDiscount && (
+                                <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold font-sans">
+                                  -{recPct}%
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -831,20 +858,26 @@ export const DREView: React.FC<DREViewProps> = ({
             <div className="flex justify-between items-center text-sm font-bold text-zinc-900 font-sans">
               <span className="flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-teal-600" />
-                <span>1. RECEITA OPERACIONAL BRUTA (FATURAMENTO PREVISTO)</span>
+                <span>1. RECEITA OPERACIONAL PREVISTA (LÍQUIDA DE DESCONTOS)</span>
               </span>
               <span>R$ {totalFaturamentoPrevisto.toFixed(2)}</span>
             </div>
+            {totalDescontosConcedidos > 0 && (
+              <>
+                <div className="flex justify-between items-center text-zinc-500 pl-4 text-xs">
+                  <span>(=) Valor Integral das Modalidades (Base de Comissão)</span>
+                  <span className="font-medium">R$ {totalFaturamentoIntegral.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between items-center text-zinc-400 pl-4 text-[11px]">
+                  <span>(-) Descontos Aplicados (Matrícula / Baixa)</span>
+                  <span className="text-amber-700 font-medium">(-) R$ {totalDescontosConcedidos.toFixed(2)}</span>
+                </div>
+              </>
+            )}
             <div className="flex justify-between items-center text-zinc-500 pl-4 text-xs">
               <span>(+) Mensalidades em Dia / Efetivamente Recebidas (Caixa)</span>
               <span className="text-emerald-700 font-bold">R$ {totalRecebidos.toFixed(2)}</span>
             </div>
-            {totalDescontosConcedidos > 0 && (
-              <div className="flex justify-between items-center text-zinc-400 pl-4 text-[11px]">
-                <span>(-) Descontos Comerciais Aplicados em Mensalidades</span>
-                <span className="text-amber-700 font-medium">(-) R$ {totalDescontosConcedidos.toFixed(2)}</span>
-              </div>
-            )}
             <div className="flex justify-between items-center text-zinc-500 pl-4 text-xs">
               <span>(+) Mensalidades a Receber / Pendentes</span>
               <span className="text-rose-700">R$ {totalPendentes.toFixed(2)}</span>

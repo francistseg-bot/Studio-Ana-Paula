@@ -8,6 +8,7 @@ import {
   Student,
 } from '../types/studio';
 import { getInstructorShareForEnrollment } from './enrollmentSchedule';
+import { getEnrollmentCommissionBaseFee } from './enrollmentPricing';
 
 export interface CalculatedCommissionRow {
   itemKey: string;
@@ -97,7 +98,7 @@ export function calculateInstructorCommission(params: {
 
   const revenueGenerated = Math.round(
     assignedEntries.reduce(
-      (acc, entry) => acc + (entry.student.enrollment?.monthlyFee || 0) * entry.shareInfo.share,
+      (acc, entry) => acc + getEnrollmentCommissionBaseFee(entry.student.enrollment) * entry.shareInfo.share,
       0
     ) * 100
   ) / 100;
@@ -149,7 +150,7 @@ export function calculateInstructorCommission(params: {
 
   // 1. Matrículas Ativas Vinculadas a este Professor (integral ou rateado entre professores)
   assignedEntries.forEach(({ student: st, shareInfo }) => {
-    const fee = st.enrollment?.monthlyFee || 0;
+    const fee = getEnrollmentCommissionBaseFee(st.enrollment);
     const proportionalFee = Math.round(fee * shareInfo.share * 100) / 100;
     const defaultAmount = Math.round(((proportionalFee * commPct) / 100) * 100) / 100;
     const itemKey = `mensalidade__${st.id}`;

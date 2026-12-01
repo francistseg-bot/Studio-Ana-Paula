@@ -25,6 +25,12 @@ import {
   getEnrollmentSlots,
   hasDistinctSlotTimesOrInstructors,
 } from '../../utils/enrollmentSchedule';
+import {
+  getEnrollmentDiscountedFee,
+  getEnrollmentOriginalFee,
+  getEnrollmentRecurringDiscountPercent,
+  hasEnrollmentRecurringDiscount,
+} from '../../utils/enrollmentPricing';
 
 interface StudentDetailViewProps {
   student: Student;
@@ -310,14 +316,36 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
               {canViewFinancialInfo ? (
                 <div>
                   <span className="text-zinc-500 block">Valor da Mensalidade:</span>
-                  <strong className="font-mono font-bold text-teal-900">
-                    R$ {student.enrollment.monthlyFee.toFixed(2)} (Venc. todo dia {student.enrollment.dueDay})
-                  </strong>
-                  {isPaid && student.enrollment.effectivePaidAmount !== undefined && student.enrollment.effectivePaidAmount < student.enrollment.monthlyFee && (
-                    <span className="block text-[10px] text-emerald-800 font-semibold mt-0.5">
-                      Quitado com desconto: R$ {student.enrollment.effectivePaidAmount.toFixed(2)} (-R$ {(student.enrollment.monthlyFee - student.enrollment.effectivePaidAmount).toFixed(2)})
-                    </span>
+                  {hasEnrollmentRecurringDiscount(student.enrollment) ? (
+                    <div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <strong className="font-mono font-bold text-teal-900">
+                          R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
+                        </strong>
+                        <span className="line-through text-[10px] font-mono text-zinc-400">
+                          R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                        </span>
+                        <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
+                          -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%
+                          {student.enrollment.recurringDiscountReason ? ` (${student.enrollment.recurringDiscountReason})` : ''}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-zinc-600 block">
+                        Venc. todo dia {student.enrollment.dueDay}
+                      </span>
+                    </div>
+                  ) : (
+                    <strong className="font-mono font-bold text-teal-900">
+                      R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)} (Venc. todo dia {student.enrollment.dueDay})
+                    </strong>
                   )}
+                  {isPaid &&
+                    student.enrollment.effectivePaidAmount !== undefined &&
+                    student.enrollment.effectivePaidAmount < getEnrollmentDiscountedFee(student.enrollment) && (
+                      <span className="block text-[10px] text-emerald-800 font-semibold mt-0.5">
+                        Quitado com desconto adicional: R$ {student.enrollment.effectivePaidAmount.toFixed(2)} (-R$ {(getEnrollmentOriginalFee(student.enrollment) - student.enrollment.effectivePaidAmount).toFixed(2)} total)
+                      </span>
+                    )}
                   {isPaid && student.enrollment.paymentMethod && (
                     <span className="inline-block text-[10px] text-teal-800 bg-white border border-teal-200 px-1.5 py-0.5 rounded font-semibold mt-1">
                       Forma de pgto: {student.enrollment.paymentMethod}

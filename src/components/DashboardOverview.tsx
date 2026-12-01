@@ -39,6 +39,13 @@ import {
   formatEnrollmentInstructorsSummary,
   formatEnrollmentScheduleSummary,
 } from '../utils/enrollmentSchedule';
+import {
+  getEnrollmentDiscountedFee,
+  getEnrollmentOriginalFee,
+  getEnrollmentPaidAmount,
+  getEnrollmentRecurringDiscountPercent,
+  hasEnrollmentRecurringDiscount,
+} from '../utils/enrollmentPricing';
 
 interface DashboardOverviewProps {
   students: Student[];
@@ -123,11 +130,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   );
 
   const totalOverdueAmount = overdueStudents.reduce(
-    (acc, s) => acc + (s.enrollment?.monthlyFee || 0), 0
+    (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
   );
 
   const totalUpToDateAmount = upToDateStudents.reduce(
-    (acc, s) => acc + (s.enrollment?.monthlyFee || 0), 0
+    (acc, s) => acc + getEnrollmentPaidAmount(s.enrollment), 0
   );
 
   const visibleKpiCount = 3 + (canFinanceiro ? 2 : 0) + (ownCommissionCalc ? 1 : 0);
@@ -472,7 +479,12 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                           ? 'bg-amber-100 text-amber-800'
                           : 'bg-emerald-100 text-emerald-800'
                       }`}>
-                        {isOverdue ? 'Vencido' : isUpcoming ? `A Vencer (Dia ${student.enrollment.dueDay})` : 'Pago'} · R$ {student.enrollment.monthlyFee.toFixed(2)}
+                        {isOverdue ? 'Vencido' : isUpcoming ? `A Vencer (Dia ${student.enrollment.dueDay})` : 'Pago'} · R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
+                        {hasEnrollmentRecurringDiscount(student.enrollment) && (
+                          <span className="ml-1 text-[10px] opacity-80">
+                            (Orig. R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)} · -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%)
+                          </span>
+                        )}
                       </span>
                     ) : !student.enrollment ? (
                       <span className="text-[11px] text-zinc-400 italic">

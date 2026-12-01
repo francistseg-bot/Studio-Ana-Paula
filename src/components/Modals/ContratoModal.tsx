@@ -6,6 +6,12 @@ import {
   formatEnrollmentInstructorsSummary,
   formatEnrollmentTimesForContract,
 } from '../../utils/enrollmentSchedule';
+import {
+  getEnrollmentDiscountedFee,
+  getEnrollmentOriginalFee,
+  getEnrollmentRecurringDiscountPercent,
+  hasEnrollmentRecurringDiscount,
+} from '../../utils/enrollmentPricing';
 
 interface ContratoModalProps {
   student: Student;
@@ -48,8 +54,18 @@ export function generateContractText(student: Student, company: CompanyData): st
   text = text.replace(/{{DIAS_ESCOLHIDOS}}/g, enrollment?.scheduleDays.join(', ') || 'A combinar');
   text = text.replace(/{{HORARIO_AULA}}/g, enrollment ? formatEnrollmentTimesForContract(enrollment) : 'A combinar');
   text = text.replace(/{{PROFESSOR_RESPONSAVEL}}/g, enrollment ? formatEnrollmentInstructorsSummary(enrollment) : 'Dra. Ana Paula Rodrigues');
-  text = text.replace(/{{VALOR_MENSALIDADE}}/g, enrollment?.monthlyFee ? enrollment.monthlyFee.toFixed(2) : '380,00');
-  text = text.replace(/{{VALOR_EXTENSO}}/g, enrollment?.monthlyFee ? `${enrollment.monthlyFee.toFixed(2)} reais` : 'trezentos e oitenta reais');
+  const originalFee = enrollment ? getEnrollmentOriginalFee(enrollment) : 380;
+  const discountedFee = enrollment ? getEnrollmentDiscountedFee(enrollment) : 380;
+  const hasRecDiscount = enrollment ? hasEnrollmentRecurringDiscount(enrollment) : false;
+  const discPct = enrollment ? getEnrollmentRecurringDiscountPercent(enrollment) : 0;
+
+  text = text.replace(/{{VALOR_MENSALIDADE}}/g, discountedFee.toFixed(2));
+  text = text.replace(
+    /{{VALOR_EXTENSO}}/g,
+    hasRecDiscount
+      ? `${discountedFee.toFixed(2)} reais — valor integral R$ ${originalFee.toFixed(2)} com ${discPct}% de desconto${enrollment?.recurringDiscountReason ? ` (${enrollment.recurringDiscountReason})` : ''}`
+      : `${originalFee.toFixed(2)} reais`
+  );
   text = text.replace(/{{DIA_VENCIMENTO}}/g, String(enrollment?.dueDay || 10));
 
   // Consents & Questions (Sim / Não)

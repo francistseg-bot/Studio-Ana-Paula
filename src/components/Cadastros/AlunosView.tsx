@@ -22,7 +22,8 @@ import {
   Mail,
   Upload,
   Trash2,
-  Clock
+  Clock,
+  Percent
 } from 'lucide-react';
 import { Student, Modality, Instructor, Enrollment, EnrollmentScheduleSlot, CompanyData, StudioOperatingConfig } from '../../types/studio';
 import { ContratoModal } from '../Modals/ContratoModal';
@@ -41,6 +42,14 @@ import {
   getEnrollmentSlots,
   hasDistinctSlotTimesOrInstructors,
 } from '../../utils/enrollmentSchedule';
+import {
+  computeDiscountedValue,
+  getEnrollmentDiscountedFee,
+  getEnrollmentOriginalFee,
+  getEnrollmentRecurringDiscountPercent,
+  hasEnrollmentRecurringDiscount,
+  roundCurrency,
+} from '../../utils/enrollmentPricing';
 
 const WEEKDAY_ORDER = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
@@ -126,6 +135,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   const [dueDayInput, setDueDayInput] = useState<string>('10');
   const [startDate, setStartDate] = useState<string>(() => toLocalIsoDate(new Date()));
   const [paymentStatus, setPaymentStatus] = useState<'em_dia' | 'pendente' | 'atrasado'>('pendente');
+  const [hasRecurringDiscount, setHasRecurringDiscount] = useState(false);
+  const [recurringDiscountPercent, setRecurringDiscountPercent] = useState<string>('5');
+  const [recurringDiscountReason, setRecurringDiscountReason] = useState<string>('Indicação / Matrícula em Família');
 
   // Modal para inclusão rápida de matrícula em aluno já existente
   const [matriculaModalStudent, setMatriculaModalStudent] = useState<Student | null>(null);
@@ -314,6 +326,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     setDueDayInput('10');
     setStartDate(toLocalIsoDate(new Date()));
     setPaymentStatus('pendente');
+    setHasRecurringDiscount(false);
+    setRecurringDiscountPercent('5');
+    setRecurringDiscountReason('Indicação / Matrícula em Família');
     setEditingStudent(null);
   };
 
@@ -361,10 +376,24 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
           ? 'pendente'
           : 'atrasado'
       );
+      const hasDisc = Boolean(
+        student.enrollment.hasRecurringDiscount &&
+          (student.enrollment.recurringDiscountPercent ?? 0) > 0
+      );
+      setHasRecurringDiscount(hasDisc);
+      setRecurringDiscountPercent(
+        hasDisc ? String(student.enrollment.recurringDiscountPercent) : '5'
+      );
+      setRecurringDiscountReason(
+        student.enrollment.recurringDiscountReason || 'Indicação / Matrícula em Família'
+      );
     } else {
       setIncludeEnrollment(false);
       setStartDate(student.createdAt || toLocalIsoDate(new Date()));
       setPaymentStatus('pendente');
+      setHasRecurringDiscount(false);
+      setRecurringDiscountPercent('5');
+      setRecurringDiscountReason('Indicação / Matrícula em Família');
     }
 
     setIsAddStudentOpen(true);
@@ -413,7 +442,30 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
           : 'pendente';
 
       const monthlyFeeVal = chosenMod?.price || 380.00;
+      const parsedDiscountPct = hasRecurringDiscount
+        ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
+        : 0;
+      const hasValidDiscount = hasRecurringDiscount && parsedDiscountPct > 0;
+      const pricingPreview = computeDiscountedValue(
+        monthlyFeeVal,
+        hasValidDiscount ? parsedDiscountPct : 0
+      );
       const isPaid = normalizedStatus === 'em_dia';
+      const unchangedPricing =
+        existingEnr &&
+        roundCurrency(existingEnr.monthlyFee) === roundCurrency(monthlyFeeVal) &&
+        Boolean(existingEnr.hasRecurringDiscount) === hasValidDiscount &&
+        Number(existingEnr.recurringDiscountPercent ?? 0) === (hasValidDiscount ? parsedDiscountPct : 0);
+
+      const resolvedPaidAmount = isPaid
+        ? unchangedPricing && existingEnr?.effectivePaidAmount !== undefined
+          ? existingEnr.effectivePaidAmount
+          : pricingPreview.discountedFee
+        : undefined;
+      const resolvedDiscountAmount =
+        isPaid && resolvedPaidAmount !== undefined
+          ? roundCurrency(Math.max(0, monthlyFeeVal - resolvedPaidAmount))
+          : undefined;
 
       enrollmentData = {
         ...(existingEnr || {}),
@@ -426,12 +478,18 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         instructorId: primarySlot?.instructorId || chosenInst?.id || '',
         instructorName: combinedInstructorName,
         monthlyFee: monthlyFeeVal,
+        hasRecurringDiscount: hasValidDiscount,
+        recurringDiscountPercent: hasValidDiscount ? parsedDiscountPct : 0,
+        recurringDiscountReason:
+          hasValidDiscount && recurringDiscountReason.trim()
+            ? recurringDiscountReason.trim()
+            : undefined,
         dueDay: parsedDueDay,
         paymentStatus: normalizedStatus,
         startDate: effectiveStart,
         paymentDate: isPaid ? (existingEnr?.paymentDate || todayIso) : undefined,
-        effectivePaidAmount: isPaid ? (existingEnr?.effectivePaidAmount ?? monthlyFeeVal) : undefined,
-        discountAmount: isPaid ? existingEnr?.discountAmount : undefined,
+        effectivePaidAmount: resolvedPaidAmount,
+        discountAmount: resolvedDiscountAmount,
         paymentMethod: isPaid ? existingEnr?.paymentMethod : undefined,
       };
     }
@@ -781,6 +839,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               );
                               setDueDayInput('10');
                               setStartDate(toLocalIsoDate(new Date()));
+                              setHasRecurringDiscount(false);
+                              setRecurringDiscountPercent('5');
+                              setRecurringDiscountReason('Indicação / Matrícula em Família');
                             }}
                             className="text-xs text-teal-700 font-semibold hover:underline flex items-center gap-1"
                           >
@@ -826,9 +887,25 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                   ? `A Vencer (Dia ${student.enrollment.dueDay})`
                                   : 'Em Dia / Pago'}
                               </span>
-                              <div className="text-[11px] font-mono text-zinc-600 mt-0.5">
-                                R$ {student.enrollment.monthlyFee.toFixed(2)}
-                              </div>
+                              {hasEnrollmentRecurringDiscount(student.enrollment) ? (
+                                <div className="mt-0.5 space-y-0.5">
+                                  <div className="text-[11px] font-mono font-bold text-teal-800">
+                                    R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
+                                  </div>
+                                  <div className="flex items-center justify-center gap-1 text-[10px]">
+                                    <span className="line-through font-mono text-zinc-400">
+                                      R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                                    </span>
+                                    <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                                      -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%
+                                    </span>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="text-[11px] font-mono text-zinc-600 mt-0.5">
+                                  R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                                </div>
+                              )}
                             </div>
                           ) : (
                             <span className="text-zinc-400 text-[11px] italic">Sem plano</span>
@@ -902,7 +979,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                           <a
                             href={`https://wa.me/55${student.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
                               canViewFinancialInfo && isOverdue
-                                ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${student.enrollment?.monthlyFee.toFixed(2)}.`
+                                ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}.`
                                 : `Olá ${student.name.split(' ')[0]}! Tudo bem? Aqui é do Studio Ana Paula Rodrigues Pilates e Fisioterapia.`
                             )}`}
                             target="_blank"
@@ -1391,6 +1468,154 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                       )}
                     </div>
 
+                    {/* Desconto Recorrente na Matrícula (Indicação / Família / Etc.) */}
+                    {canViewFinancialInfo && (() => {
+                      const chosenMod = modalities.find(m => m.id === selectedModalityId);
+                      const originalModalFee = chosenMod?.price || 380;
+                      const parsedPct = hasRecurringDiscount
+                        ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
+                        : 0;
+                      const pricing = computeDiscountedValue(originalModalFee, parsedPct);
+
+                      return (
+                        <div className="p-3 rounded-xl bg-white border border-amber-200/90 space-y-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <label className="flex items-center gap-2 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={hasRecurringDiscount}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  setHasRecurringDiscount(checked);
+                                  if (checked) {
+                                    const currentVal = parseFloat(recurringDiscountPercent.replace(',', '.'));
+                                    if (isNaN(currentVal) || currentVal <= 0) {
+                                      setRecurringDiscountPercent('5');
+                                    }
+                                    if (!recurringDiscountReason.trim()) {
+                                      setRecurringDiscountReason('Indicação / Matrícula em Família');
+                                    }
+                                  }
+                                }}
+                                className="w-4 h-4 accent-amber-600 rounded"
+                              />
+                              <span className="font-bold text-zinc-900 flex items-center gap-1.5">
+                                <Percent className="w-3.5 h-3.5 text-amber-600" />
+                                <span>Aplicar Desconto Recorrente na Mensalidade</span>
+                              </span>
+                            </label>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 self-start sm:self-center">
+                              Indicação / Matrícula em Família (Padrão 5%)
+                            </span>
+                          </div>
+
+                          {hasRecurringDiscount && (
+                            <div className="space-y-2.5 pt-2 border-t border-amber-100">
+                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                                <div className="sm:col-span-4">
+                                  <label className="text-zinc-700 font-semibold block mb-1">
+                                    Percentual de Desconto (%) *
+                                  </label>
+                                  <div className="relative">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={100}
+                                      step="0.5"
+                                      value={recurringDiscountPercent}
+                                      onChange={(e) => setRecurringDiscountPercent(e.target.value)}
+                                      onBlur={() => {
+                                        const parsed = parseFloat(recurringDiscountPercent.replace(',', '.'));
+                                        if (isNaN(parsed) || parsed < 0) setRecurringDiscountPercent('0');
+                                        else if (parsed > 100) setRecurringDiscountPercent('100');
+                                      }}
+                                      className="w-full bg-amber-50/50 border border-amber-300 rounded-lg p-2 pr-7 text-zinc-900 font-mono font-bold focus:bg-white focus:outline-none focus:ring-1 focus:ring-amber-600"
+                                      placeholder="5"
+                                    />
+                                    <span className="absolute right-2.5 top-2 text-amber-700 font-bold">%</span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1 mt-1.5">
+                                    {[5, 10, 15, 20].map((pctOption) => (
+                                      <button
+                                        key={pctOption}
+                                        type="button"
+                                        onClick={() => setRecurringDiscountPercent(String(pctOption))}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-colors ${
+                                          parsedPct === pctOption
+                                            ? 'bg-amber-600 text-white border-amber-600'
+                                            : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-amber-50'
+                                        }`}
+                                      >
+                                        {pctOption}%
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+
+                                <div className="sm:col-span-8">
+                                  <label className="text-zinc-700 font-semibold block mb-1">
+                                    Motivo / Origem do Desconto
+                                  </label>
+                                  <input
+                                    type="text"
+                                    value={recurringDiscountReason}
+                                    onChange={(e) => setRecurringDiscountReason(e.target.value)}
+                                    placeholder="Ex: Indicação de aluno, Matrícula em Família, Convênio..."
+                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-amber-600"
+                                  />
+                                  <div className="flex flex-wrap gap-1 mt-1.5">
+                                    {['Indicação', 'Matrícula em Família', 'Plano Anual / Fidelidade'].map((tag) => (
+                                      <button
+                                        key={tag}
+                                        type="button"
+                                        onClick={() => setRecurringDiscountReason(tag)}
+                                        className={`px-2 py-0.5 rounded text-[10px] border transition-colors ${
+                                          recurringDiscountReason === tag
+                                            ? 'bg-zinc-900 text-white border-zinc-900 font-semibold'
+                                            : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-100'
+                                        }`}
+                                      >
+                                        {tag}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                                <div>
+                                  <span className="text-[10px] text-zinc-500 block">Valor Original da Modalidade</span>
+                                  <span className="font-mono font-bold text-zinc-700 line-through">
+                                    R$ {pricing.originalFee.toFixed(2)}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] text-amber-800 block">
+                                    Desconto Recorrente ({pricing.discountPercent}%)
+                                  </span>
+                                  <span className="font-mono font-bold text-amber-800">
+                                    - R$ {pricing.discountAmount.toFixed(2)} / mês
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] text-teal-800 font-semibold block">
+                                    Mensalidade c/ Desconto (4.2 Receber)
+                                  </span>
+                                  <span className="font-mono font-extrabold text-sm text-teal-900">
+                                    R$ {pricing.discountedFee.toFixed(2)}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <p className="text-[10px] text-teal-900 leading-tight">
+                                <strong>Importante:</strong> Este desconto vale para todas as cobranças futuras em <strong>4.2 Contas a Receber</strong>. Para a comissão do(s) professor(es), o sistema sempre calcula sobre o valor integral da modalidade (<strong>R$ {pricing.originalFee.toFixed(2)}</strong>).
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     {/* Personalização por Dia: Horários e Professores distintos */}
                     {scheduleSlots.length > 0 && (
                       <div className="p-3 rounded-xl bg-white border border-teal-200/80 space-y-2.5">
@@ -1504,7 +1729,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                 <span>Rateio Automático entre Professores ({shares.length} vinculados)</span>
                                 {canViewFinancialInfo && (
                                   <span className="font-mono text-purple-800">
-                                    Base: R$ {baseFee.toFixed(2)}
+                                    Base integral: R$ {baseFee.toFixed(2)}
                                   </span>
                                 )}
                               </div>
@@ -1817,6 +2042,87 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                 )}
               </div>
 
+              {canViewFinancialInfo && (() => {
+                const chosenMod = modalities.find(m => m.id === selectedModalityId);
+                const originalModalFee = chosenMod?.price || 380;
+                const parsedPct = hasRecurringDiscount
+                  ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
+                  : 0;
+                const pricing = computeDiscountedValue(originalModalFee, parsedPct);
+
+                return (
+                  <div className="p-3 rounded-xl bg-amber-50/40 border border-amber-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={hasRecurringDiscount}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setHasRecurringDiscount(checked);
+                            if (checked) {
+                              const currentVal = parseFloat(recurringDiscountPercent.replace(',', '.'));
+                              if (isNaN(currentVal) || currentVal <= 0) {
+                                setRecurringDiscountPercent('5');
+                              }
+                            }
+                          }}
+                          className="w-4 h-4 accent-amber-600 rounded"
+                        />
+                        <span className="font-bold text-zinc-900">
+                          Aplicar Desconto Recorrente (Indicação / Família)
+                        </span>
+                      </label>
+                      <span className="text-[10px] text-amber-800 font-semibold">Padrão 5%</span>
+                    </div>
+
+                    {hasRecurringDiscount && (
+                      <div className="space-y-2 pt-1.5 border-t border-amber-200/70">
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                          <div className="sm:col-span-4">
+                            <label className="text-[10px] font-semibold text-zinc-700 block mb-0.5">
+                              Desconto (%)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              value={recurringDiscountPercent}
+                              onChange={(e) => setRecurringDiscountPercent(e.target.value)}
+                              className="w-full bg-white border border-amber-300 rounded-lg px-2 py-1.5 font-mono font-bold text-zinc-900"
+                            />
+                          </div>
+                          <div className="sm:col-span-8">
+                            <label className="text-[10px] font-semibold text-zinc-700 block mb-0.5">
+                              Motivo
+                            </label>
+                            <input
+                              type="text"
+                              value={recurringDiscountReason}
+                              onChange={(e) => setRecurringDiscountReason(e.target.value)}
+                              placeholder="Indicação / Matrícula em Família"
+                              className="w-full bg-white border border-zinc-200 rounded-lg px-2 py-1.5 text-zinc-900"
+                            />
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white p-2 rounded-lg border border-amber-200/80">
+                          <span>
+                            Orig.: <strong className="line-through font-mono text-zinc-500">R$ {pricing.originalFee.toFixed(2)}</strong>
+                          </span>
+                          <span>
+                            c/ Desconto ({pricing.discountPercent}%): <strong className="font-mono text-teal-900">R$ {pricing.discountedFee.toFixed(2)}</strong>
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-teal-800">
+                          Comissão do professor permanece sobre o valor integral (R$ {pricing.originalFee.toFixed(2)}).
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {scheduleSlots.length > 0 && (
                 <div className="p-3 rounded-xl bg-teal-50/40 border border-teal-200/80 space-y-2">
                   <div className="flex items-center justify-between">
@@ -1944,6 +2250,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                       scheduleSlots: normalizedSlots,
                     } as Enrollment);
 
+                    const monthlyFeeVal = chosenMod?.price || 380;
+                    const parsedPct = hasRecurringDiscount
+                      ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
+                      : 0;
+                    const hasValidDiscount = hasRecurringDiscount && parsedPct > 0;
+
                     const updated: Student = {
                       ...matriculaModalStudent,
                       status: 'ativo',
@@ -1956,7 +2268,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                         scheduleSlots: normalizedSlots,
                         instructorId: primarySlot?.instructorId || chosenInst?.id || '',
                         instructorName: combinedInstructorName,
-                        monthlyFee: chosenMod?.price || 380,
+                        monthlyFee: monthlyFeeVal,
+                        hasRecurringDiscount: hasValidDiscount,
+                        recurringDiscountPercent: hasValidDiscount ? parsedPct : 0,
+                        recurringDiscountReason:
+                          hasValidDiscount && recurringDiscountReason.trim()
+                            ? recurringDiscountReason.trim()
+                            : undefined,
                         dueDay: parsedDueDay,
                         paymentStatus: todayIso > dueDateIso ? 'atrasado' : 'pendente',
                         startDate: effectiveStart

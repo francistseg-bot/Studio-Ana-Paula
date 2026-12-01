@@ -45,7 +45,10 @@ export interface Enrollment {
   instructorId: string;
   instructorName: string;
   scheduleSlots?: EnrollmentScheduleSlot[]; // Grade detalhada por dia (horários e professores distintos)
-  monthlyFee: number;
+  monthlyFee: number; // Valor original integral da modalidade (sempre base para comissão do professor)
+  hasRecurringDiscount?: boolean; // Flag de desconto recorrente na matrícula (ex: indicação / família)
+  recurringDiscountPercent?: number; // Percentual de desconto recorrente (padrão 5%)
+  recurringDiscountReason?: string; // Motivo do desconto recorrente (ex: Indicação, Plano Família)
   dueDay: number; // 1 a 31
   paymentStatus: 'em_dia' | 'pendente' | 'atrasado';
   startDate: string;

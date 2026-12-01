@@ -56,6 +56,7 @@ import {
 import { toLocalIsoDate } from './utils/agendaProjection';
 import { getCycleDueDateIso, getEffectiveBillingStatus } from './utils/billingStatus';
 import { getEnrollmentSlots } from './utils/enrollmentSchedule';
+import { getEnrollmentDiscountedFee, getEnrollmentOriginalFee } from './utils/enrollmentPricing';
 import {
   canAccessTab,
   canCloseInstructorCommissions,
@@ -581,7 +582,7 @@ export default function App() {
             nextStatus = 'em_dia';
             finalPaidAmount = paidAmount;
             finalPaymentDate = paymentDate || todayIso;
-            discount = Math.max(0, s.enrollment.monthlyFee - paidAmount);
+            discount = Math.max(0, getEnrollmentOriginalFee(s.enrollment) - paidAmount);
             finalPaymentMethod = paymentMethod || s.enrollment.paymentMethod || 'Pix';
           } else {
             // Alternância manual simples de status
@@ -594,9 +595,9 @@ export default function App() {
               finalPaymentMethod = undefined;
             } else {
               nextStatus = 'em_dia';
-              finalPaidAmount = s.enrollment.effectivePaidAmount ?? s.enrollment.monthlyFee;
+              finalPaidAmount = s.enrollment.effectivePaidAmount ?? getEnrollmentDiscountedFee(s.enrollment);
               finalPaymentDate = todayIso;
-              discount = Math.max(0, s.enrollment.monthlyFee - finalPaidAmount);
+              discount = Math.max(0, getEnrollmentOriginalFee(s.enrollment) - finalPaidAmount);
               finalPaymentMethod = paymentMethod || s.enrollment.paymentMethod;
             }
           }
@@ -636,15 +637,17 @@ export default function App() {
         nextStatus = 'em_dia';
         finalPaidAmount = paidAmount;
         finalPaymentDate = paymentDate || todayIso;
-        discount = Math.max(0, selectedStudent.enrollment.monthlyFee - paidAmount);
+        discount = Math.max(0, getEnrollmentOriginalFee(selectedStudent.enrollment) - paidAmount);
         finalPaymentMethod = paymentMethod || selectedStudent.enrollment.paymentMethod || 'Pix';
       } else if (isCurrentlyPaid) {
         nextStatus = todayIso > billing.dueDateIso ? 'atrasado' : 'pendente';
       } else {
         nextStatus = 'em_dia';
-        finalPaidAmount = selectedStudent.enrollment.effectivePaidAmount ?? selectedStudent.enrollment.monthlyFee;
+        finalPaidAmount =
+          selectedStudent.enrollment.effectivePaidAmount ??
+          getEnrollmentDiscountedFee(selectedStudent.enrollment);
         finalPaymentDate = todayIso;
-        discount = Math.max(0, selectedStudent.enrollment.monthlyFee - finalPaidAmount);
+        discount = Math.max(0, getEnrollmentOriginalFee(selectedStudent.enrollment) - finalPaidAmount);
         finalPaymentMethod = paymentMethod || selectedStudent.enrollment.paymentMethod;
       }
 
@@ -1127,7 +1130,7 @@ export default function App() {
               onTogglePaid={(studentId, paidAmount, paymentDate, paymentMethod) =>
                 handleTogglePaymentStatus(studentId, paidAmount, paymentDate, paymentMethod)
               }
-              onUpdateFee={(studentId, newFee, dueDay) => {
+              onUpdateFee={(studentId, newFee, dueDay, discountConfig) => {
                 const todayIso = toLocalIsoDate(new Date());
                 setStudents(prev => prev.map(s => {
                   if (s.id === studentId && s.enrollment) {
@@ -1140,6 +1143,18 @@ export default function App() {
                         ? 'atrasado'
                         : 'pendente';
 
+                    const nextHasDiscount = discountConfig
+                      ? discountConfig.hasRecurringDiscount && discountConfig.recurringDiscountPercent > 0
+                      : s.enrollment.hasRecurringDiscount;
+                    const nextDiscountPct = discountConfig
+                      ? (nextHasDiscount ? discountConfig.recurringDiscountPercent : 0)
+                      : s.enrollment.recurringDiscountPercent;
+                    const nextDiscountReason = discountConfig
+                      ? (nextHasDiscount && discountConfig.recurringDiscountReason?.trim()
+                          ? discountConfig.recurringDiscountReason.trim()
+                          : undefined)
+                      : s.enrollment.recurringDiscountReason;
+
                     const updated: Student = {
                       ...s,
                       enrollment: {
@@ -1147,6 +1162,9 @@ export default function App() {
                         monthlyFee: newFee,
                         dueDay: dueDay,
                         paymentStatus: updatedPaymentStatus,
+                        hasRecurringDiscount: nextHasDiscount,
+                        recurringDiscountPercent: nextDiscountPct,
+                        recurringDiscountReason: nextDiscountReason,
                       }
                     };
                     saveDocument('students', updated);
