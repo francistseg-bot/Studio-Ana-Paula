@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   Users, 
   UserPlus, 
@@ -94,6 +94,14 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     initialFilter?.paymentStatus || 'all'
   );
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('asc');
+
+  // Barra de rolagem horizontal sincronizada (superior + inferior) da tabela de alunos
+  const topScrollRef = useRef<HTMLDivElement | null>(null);
+  const topScrollInnerRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const tableElRef = useRef<HTMLTableElement | null>(null);
+  const activeScrollLockRef = useRef<'top' | 'bottom' | null>(null);
+  const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
 
   // Modal: Novo Aluno + Matrícula na mesma tela
   const [isAddStudentOpen, setIsAddStudentOpen] = useState(false);
@@ -593,6 +601,59 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     return sortOrder === 'asc' ? cmp : -cmp;
   });
 
+  useEffect(() => {
+    const tableScrollEl = tableScrollRef.current;
+    const tableEl = tableElRef.current;
+    if (!tableScrollEl) return;
+
+    const updateTopScrollbarWidth = () => {
+      const scrollWidth = tableScrollEl.scrollWidth;
+      const clientWidth = tableScrollEl.clientWidth;
+      setHasHorizontalOverflow(scrollWidth > clientWidth + 1);
+      if (topScrollInnerRef.current) {
+        topScrollInnerRef.current.style.width = `${scrollWidth}px`;
+      }
+      if (topScrollRef.current && topScrollRef.current.scrollLeft !== tableScrollEl.scrollLeft) {
+        topScrollRef.current.scrollLeft = tableScrollEl.scrollLeft;
+      }
+    };
+
+    updateTopScrollbarWidth();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(updateTopScrollbarWidth);
+      resizeObserver.observe(tableScrollEl);
+      if (tableEl) {
+        resizeObserver.observe(tableEl);
+      }
+    }
+    window.addEventListener('resize', updateTopScrollbarWidth);
+
+    return () => {
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', updateTopScrollbarWidth);
+    };
+  }, [filteredStudents.length, canViewFinancialInfo]);
+
+  const syncHorizontalScroll = (
+    source: HTMLDivElement | null,
+    target: HTMLDivElement | null,
+    lockKey: 'top' | 'bottom'
+  ) => {
+    if (!source || !target) return;
+    if (activeScrollLockRef.current && activeScrollLockRef.current !== lockKey) return;
+    activeScrollLockRef.current = lockKey;
+    if (target.scrollLeft !== source.scrollLeft) {
+      target.scrollLeft = source.scrollLeft;
+    }
+    requestAnimationFrame(() => {
+      if (activeScrollLockRef.current === lockKey) {
+        activeScrollLockRef.current = null;
+      }
+    });
+  };
+
   return (
     <div className="space-y-6">
       
@@ -714,8 +775,24 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
       {/* Students Data Grid */}
       <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xs overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
+        {/* Barra de Rolagem Horizontal Superior Sincronizada */}
+        <div
+          ref={topScrollRef}
+          onScroll={() => syncHorizontalScroll(topScrollRef.current, tableScrollRef.current, 'top')}
+          className={`overflow-x-auto bg-zinc-50 border-b border-zinc-200/80 ${
+            hasHorizontalOverflow ? 'block' : 'hidden'
+          }`}
+          aria-label="Barra de rolagem horizontal superior da lista de alunos"
+        >
+          <div ref={topScrollInnerRef} className="h-3" />
+        </div>
+
+        <div
+          ref={tableScrollRef}
+          onScroll={() => syncHorizontalScroll(tableScrollRef.current, topScrollRef.current, 'bottom')}
+          className="overflow-x-auto"
+        >
+          <table ref={tableElRef} className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-zinc-50/80 border-b border-zinc-200 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
                 <th className="px-4 py-3">
