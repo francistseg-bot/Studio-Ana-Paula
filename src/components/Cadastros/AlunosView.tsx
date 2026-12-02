@@ -23,7 +23,8 @@ import {
   Upload,
   Trash2,
   Clock,
-  Percent
+  Percent,
+  Copy
 } from 'lucide-react';
 import { Student, Modality, Instructor, Enrollment, EnrollmentScheduleSlot, CompanyData, StudioOperatingConfig } from '../../types/studio';
 import { ContratoModal } from '../Modals/ContratoModal';
@@ -107,6 +108,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   // Modal: Novo Aluno + Matrícula na mesma tela
   const [isAddStudentOpen, setIsAddStudentOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [duplicatingFromStudent, setDuplicatingFromStudent] = useState<Student | null>(null);
 
   // Modal: Emissão de Contrato
   const [studentToContract, setStudentToContract] = useState<Student | null>(null);
@@ -340,6 +342,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     setRecurringDiscountPercent('5');
     setRecurringDiscountReason('Indicação / Matrícula em Família');
     setEditingStudent(null);
+    setDuplicatingFromStudent(null);
   };
 
   const handleOpenAdd = () => {
@@ -347,7 +350,76 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     setIsAddStudentOpen(true);
   };
 
+  const handleOpenDuplicate = (student: Student) => {
+    setEditingStudent(null);
+    setDuplicatingFromStudent(student);
+
+    setName(student.name);
+    setBirthDate(student.birthDate || '1990-01-01');
+    setCpf(student.cpf || '');
+    setPhone(student.phone || '');
+    setEmail(student.email || '');
+    setAddress(student.address || '');
+    setPhotoUrl(student.photoUrl || '');
+    setEmergencyContact(student.emergencyContact || '');
+    setEmergencyPhone(student.emergencyPhone || '');
+    setProfession(student.profession || '');
+    setObservations(student.observations || '');
+    setStatus('ativo');
+    setConsentImageUse(student.consentImageUse ?? true);
+    setConsentMedicalCertificate(student.consentMedicalCertificate ?? true);
+
+    const activeMods = modalities.filter(m => m.active);
+    const modPool = activeMods.length > 0 ? activeMods : modalities;
+    const alternativeMod =
+      modPool.find(m => m.id !== student.enrollment?.modalityId) || modPool[0];
+    const targetModId = alternativeMod?.id || '';
+    const targetDaysCount =
+      alternativeMod && alternativeMod.daysPerWeek > 0 ? alternativeMod.daysPerWeek : 2;
+
+    const baseInstId =
+      instructors.find(i => i.status === 'Ativo')?.id || instructors[0]?.id || '';
+    const baseInstSchedule = getEffectiveScheduleForInstructor(operatingConfig, baseInstId);
+    const openDays = availableWeekDays.filter((day) => {
+      const dayNum = DAY_NAME_TO_NUMBER[day];
+      const cfg = baseInstSchedule.find(d => d.dayOfWeek === dayNum);
+      return cfg?.enabled ?? true;
+    });
+    const candidatePool = openDays.length > 0 ? openDays : availableWeekDays;
+    const sourceDays = student.enrollment?.scheduleDays || [];
+    const nonConflictingDays = candidatePool.filter(d => !sourceDays.includes(d));
+    const chosenDays = sortWeekDays(
+      (nonConflictingDays.length >= targetDaysCount
+        ? nonConflictingDays
+        : candidatePool
+      ).slice(0, targetDaysCount)
+    );
+    const nextScheduleInfo = getAvailableSlotsForEnrollment(
+      operatingConfig,
+      baseInstId,
+      chosenDays
+    );
+    const nextTime = nextScheduleInfo.slots[0] || '08:00';
+
+    setIncludeEnrollment(true);
+    setSelectedModalityId(targetModId);
+    setDaysPerWeek(targetDaysCount);
+    setInstructorId(baseInstId);
+    setSelectedDays(chosenDays);
+    setScheduleTime(nextTime);
+    setScheduleSlots(chosenDays.map(day => buildSlotForDay(day, baseInstId, nextTime)));
+    setDueDayInput((student.enrollment?.dueDay || 10).toString());
+    setStartDate(toLocalIsoDate(new Date()));
+    setPaymentStatus('pendente');
+    setHasRecurringDiscount(false);
+    setRecurringDiscountPercent('5');
+    setRecurringDiscountReason('Indicação / Matrícula em Família');
+
+    setIsAddStudentOpen(true);
+  };
+
   const handleOpenEdit = (student: Student) => {
+    setDuplicatingFromStudent(null);
     setEditingStudent(student);
     setName(student.name);
     setBirthDate(student.birthDate);
@@ -546,7 +618,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
       onUpdateStudent(updated);
     } else {
       const newStudent: Student = {
-        id: `std-${Date.now()}`,
+        id: `std-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         name,
         birthDate,
         cpf: cpf || '000.000.000-00',
@@ -599,7 +671,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     return matchesSearch && matchesStatus && matchesPayment;
   }).sort((a, b) => {
     const cmp = a.name.trim().localeCompare(b.name.trim(), 'pt-BR', { sensitivity: 'base' });
-    return sortOrder === 'asc' ? cmp : -cmp;
+    if (cmp !== 0) return sortOrder === 'asc' ? cmp : -cmp;
+    const modA = a.enrollment?.modalityName || '';
+    const modB = b.enrollment?.modalityName || '';
+    const modCmp = modA.localeCompare(modB, 'pt-BR', { sensitivity: 'base' });
+    if (modCmp !== 0) return sortOrder === 'asc' ? modCmp : -modCmp;
+    return a.id.localeCompare(b.id);
   });
 
   useEffect(() => {
@@ -1100,6 +1177,16 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             </button>
                           )}
 
+                          {/* BOTÃO DUPLICAR CADASTRO PARA NOVA MATRÍCULA */}
+                          <button
+                            onClick={() => handleOpenDuplicate(student)}
+                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold text-[11px] transition-colors border border-indigo-200/70 shadow-2xs"
+                            title="Duplicar cadastro deste aluno para ativar nova matrícula com outra modalidade"
+                          >
+                            <Copy className="w-3.5 h-3.5 text-indigo-700" />
+                            <span>Duplicar</span>
+                          </button>
+
                           {/* BOTÃO EDITAR ALUNO */}
                           <button
                             onClick={() => handleOpenEdit(student)}
@@ -1163,22 +1250,31 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             <div className="flex items-center justify-between pb-3 border-b border-zinc-100 mb-4">
               <div className="flex items-center gap-2">
                 <div className="p-2 rounded-xl bg-zinc-950 text-teal-400">
-                  <UserPlus className="w-4 h-4" />
+                  {duplicatingFromStudent ? <Copy className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-zinc-900">
-                    {editingStudent ? `Editar Aluno - ${editingStudent.name}` : 'Cadastrar Aluno & Inclusão de Matrícula'}
+                    {editingStudent
+                      ? `Editar Aluno - ${editingStudent.name}`
+                      : duplicatingFromStudent
+                      ? `Duplicar Cadastro & Nova Matrícula - ${duplicatingFromStudent.name}`
+                      : 'Cadastrar Aluno & Inclusão de Matrícula'}
                   </h3>
                   <p className="text-[11px] text-zinc-500">
-                    {editingStudent 
-                      ? 'Atualize dados pessoais, foto, consentimentos contratuais e matrícula' 
+                    {editingStudent
+                      ? 'Atualize dados pessoais, foto, consentimentos contratuais e matrícula'
+                      : duplicatingFromStudent
+                      ? 'Dados cadastrais copiados. Escolha outra modalidade e os horários desta nova matrícula.'
                       : 'Preencha os dados do aluno, anexe fotos e vincule o serviço'}
                   </p>
                 </div>
               </div>
 
               <button
-                onClick={() => setIsAddStudentOpen(false)}
+                onClick={() => {
+                  setIsAddStudentOpen(false);
+                  setDuplicatingFromStudent(null);
+                }}
                 className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700"
               >
                 <X className="w-5 h-5" />
@@ -1186,6 +1282,23 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             </div>
 
             <form onSubmit={handleSubmit} className="overflow-y-auto space-y-5 pr-1 flex-1">
+              {duplicatingFromStudent && (
+                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 flex items-start gap-2.5">
+                  <Copy className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 text-[11px]">
+                    <span className="font-bold block">
+                      Duplicando cadastro de {duplicatingFromStudent.name} para nova matrícula
+                    </span>
+                    <p className="text-indigo-800 leading-snug">
+                      Dados pessoais, foto e consentimentos foram mantidos.{' '}
+                      {duplicatingFromStudent.enrollment
+                        ? `O cadastro original permanece ativo com "${duplicatingFromStudent.enrollment.modalityName}". `
+                        : ''}
+                      Selecione a nova modalidade e os horários na Etapa 2 abaixo.
+                    </p>
+                  </div>
+                </div>
+              )}
               
               {/* Seção 1: Dados do Aluno */}
               <div className="space-y-3">
@@ -1437,6 +1550,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             </option>
                           ))}
                         </select>
+                        {duplicatingFromStudent?.enrollment?.modalityId === selectedModalityId && (
+                          <p className="text-[10px] text-amber-700 font-semibold mt-1">
+                            Observação: o cadastro original já possui matrícula nesta mesma modalidade.
+                          </p>
+                        )}
                       </div>
 
                       <div>
@@ -2040,7 +2158,10 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => setIsAddStudentOpen(false)}
+                    onClick={() => {
+                      setIsAddStudentOpen(false);
+                      setDuplicatingFromStudent(null);
+                    }}
                     className="px-4 py-2 text-zinc-600 hover:bg-zinc-100 rounded-lg font-medium"
                   >
                     Cancelar
@@ -2049,7 +2170,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                     type="submit"
                     className="px-5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-semibold transition-colors shadow-2xs"
                   >
-                    {editingStudent ? 'Salvar Alterações' : 'Salvar Cadastro & Matrícula'}
+                    {editingStudent
+                      ? 'Salvar Alterações'
+                      : duplicatingFromStudent
+                      ? 'Criar Novo Cadastro & Ativar Matrícula'
+                      : 'Salvar Cadastro & Matrícula'}
                   </button>
                 </div>
               </div>
