@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { 
   Layers, 
   Plus, 
@@ -13,9 +13,16 @@ import {
   TrendingUp,
   Percent,
   X,
-  Package
+  Package,
+  LayoutGrid,
+  ArrowUpDown
 } from 'lucide-react';
 import { Modality, BillingType } from '../../types/studio';
+import {
+  BILLING_TYPE_BLOCKS,
+  ModalitySortMode,
+  sortModalities,
+} from '../../utils/modalitySort';
 
 interface ModalidadesViewProps {
   modalities: Modality[];
@@ -50,6 +57,46 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
   const [price, setPrice] = useState('');
   const [additionalTeacherFee, setAdditionalTeacherFee] = useState('35.00');
   const [description, setDescription] = useState('');
+
+  // Organização, Filtro por Tipo e Ordenação
+  const [viewMode, setViewMode] = useState<'blocks' | 'grid'>('blocks');
+  const [typeFilter, setTypeFilter] = useState<'all' | BillingType>('all');
+  const [sortMode, setSortMode] = useState<ModalitySortMode>('alpha_asc');
+
+  const countsByType = useMemo(() => {
+    return {
+      all: modalities.length,
+      mensalidade: modalities.filter(m => m.billingType === 'mensalidade').length,
+      pacote: modalities.filter(m => m.billingType === 'pacote').length,
+      aula_avulsa: modalities.filter(m => m.billingType === 'aula_avulsa').length,
+      reposicao: modalities.filter(m => m.billingType === 'reposicao').length,
+    };
+  }, [modalities]);
+
+  const filteredAndSortedModalities = useMemo(() => {
+    const filtered =
+      typeFilter === 'all'
+        ? modalities
+        : modalities.filter(m => m.billingType === typeFilter);
+    return sortModalities(filtered, sortMode);
+  }, [modalities, typeFilter, sortMode]);
+
+  const groupedBlocks = useMemo(() => {
+    return BILLING_TYPE_BLOCKS.filter(
+      block => typeFilter === 'all' || typeFilter === block.type
+    )
+      .map(block => {
+        const items = sortModalities(
+          modalities.filter(m => m.billingType === block.type),
+          sortMode === 'type_alpha' ? 'alpha_asc' : sortMode
+        );
+        return {
+          ...block,
+          items,
+        };
+      })
+      .filter(block => block.items.length > 0);
+  }, [modalities, typeFilter, sortMode]);
 
   const handleOpenAdd = () => {
     setEditingModality(null);
@@ -127,8 +174,146 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
     setIsAdjustmentModalOpen(false);
   };
 
+  const renderModalityCard = (mod: Modality) => (
+    <div
+      key={mod.id}
+      className={`p-5 rounded-2xl border transition-all flex flex-col justify-between ${
+        mod.active
+          ? 'bg-white border-zinc-200 hover:border-teal-500/80 shadow-2xs'
+          : 'bg-zinc-50 border-zinc-200/60 opacity-60'
+      }`}
+    >
+      <div>
+        <div className="flex items-start justify-between gap-2 mb-2">
+          <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded flex items-center gap-1 ${
+            mod.billingType === 'mensalidade'
+              ? 'bg-teal-50 text-teal-800 border border-teal-200/50'
+              : mod.billingType === 'reposicao'
+              ? 'bg-purple-50 text-purple-800 border border-purple-200/50'
+              : mod.billingType === 'pacote'
+              ? 'bg-blue-50 text-blue-800 border border-blue-200/50'
+              : 'bg-amber-50 text-amber-800 border border-amber-200/50'
+          }`}>
+            {mod.billingType === 'mensalidade'
+              ? 'Mensalidade'
+              : mod.billingType === 'reposicao'
+              ? 'Reposição'
+              : mod.billingType === 'pacote'
+              ? `Pacote (${mod.packageClasses || 10} aulas)`
+              : 'Aula Avulsa'}
+          </span>
+
+          <button
+            onClick={() => onToggleStatus(mod.id)}
+            className="text-xs text-zinc-400 hover:text-zinc-700"
+            title="Ativar/Desativar"
+          >
+            {mod.active ? (
+              <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">Ativa</span>
+            ) : (
+              <span className="text-[10px] font-semibold text-zinc-500 bg-zinc-200 px-2 py-0.5 rounded">Inativa</span>
+            )}
+          </button>
+        </div>
+
+        <h3 className="text-base font-bold text-zinc-900 mb-1">
+          {mod.name}
+        </h3>
+
+        <p className="text-xs text-zinc-600 line-clamp-2 mb-3 leading-relaxed">
+          {mod.description}
+        </p>
+
+        {mod.billingType === 'reposicao' ? (
+          <div className="p-2.5 rounded-xl bg-purple-50/70 border border-purple-200/60 my-2 text-xs">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 block">
+              Comissão do Professor Substituto
+            </span>
+            <div className="text-lg font-bold font-mono text-purple-950 mt-0.5">
+              + R$ {(mod.additionalTeacherFee || 0).toFixed(2)}
+            </div>
+            <p className="text-[10px] text-purple-700/80 mt-0.5">
+              Valor adicional creditado quando a reposição é em outro professor
+            </p>
+          </div>
+        ) : mod.billingType === 'pacote' ? (
+          <div className="my-2 p-2.5 rounded-xl bg-blue-50/50 border border-blue-100">
+            <div className="flex items-baseline gap-1">
+              <span className="text-2xl font-extrabold font-mono text-zinc-900 tabular-nums">
+                R$ {mod.price.toFixed(2)}
+              </span>
+              <span className="text-xs text-zinc-500 font-medium">
+                / pacote total
+              </span>
+            </div>
+            <div className="flex items-center gap-2 mt-1 text-[11px] text-blue-900 font-semibold">
+              <Package className="w-3.5 h-3.5 text-blue-600" />
+              <span>{mod.packageClasses || 10} aulas / atendimentos</span>
+              {mod.packageClasses && mod.packageClasses > 0 && (
+                <span className="text-zinc-500 font-normal">
+                  (R$ {(mod.price / mod.packageClasses).toFixed(2)}/aula)
+                </span>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-baseline gap-1 my-2">
+            <span className="text-2xl font-extrabold font-mono text-zinc-900 tabular-nums">
+              R$ {mod.price.toFixed(2)}
+            </span>
+            <span className="text-xs text-zinc-500">
+              {mod.billingType === 'mensalidade' ? '/mês' : '/sessão'}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Actions: Edit and Delete */}
+      <div className="pt-3 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-500">
+        <span className="flex items-center gap-1.5 text-[11px]">
+          {mod.billingType === 'pacote' ? (
+            <Package className="w-3.5 h-3.5 text-blue-600" />
+          ) : (
+            <Calendar className="w-3.5 h-3.5 text-teal-600" />
+          )}
+          <span>
+            {mod.billingType === 'mensalidade'
+              ? `${mod.daysPerWeek} dias/semana`
+              : mod.billingType === 'reposicao'
+              ? 'Reposição'
+              : mod.billingType === 'pacote'
+              ? `${mod.packageClasses || 10} aulas (Pacote Total)`
+              : 'Aula Avulsa'}
+          </span>
+        </span>
+
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => handleOpenEdit(mod)}
+            className="p-1.5 rounded-lg text-zinc-500 hover:text-teal-700 hover:bg-teal-50 transition-colors"
+            title="Editar Modalidade"
+          >
+            <Edit3 className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => {
+              if (confirm(`Deseja realmente excluir a modalidade "${mod.name}"?`)) {
+                onDeleteModality(mod.id);
+              }
+            }}
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+            title="Excluir Modalidade"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       
       {/* Header */}
       <div className="bg-white rounded-2xl border border-zinc-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -165,146 +350,123 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
         </div>
       </div>
 
-      {/* Modalities Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {modalities.map((mod) => (
-          <div
-            key={mod.id}
-            className={`p-5 rounded-2xl border transition-all flex flex-col justify-between ${
-              mod.active
-                ? 'bg-white border-zinc-200 hover:border-teal-500/80 shadow-2xs'
-                : 'bg-zinc-50 border-zinc-200/60 opacity-60'
-            }`}
-          >
-            <div>
-              <div className="flex items-start justify-between gap-2 mb-2">
-                <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded flex items-center gap-1 ${
-                  mod.billingType === 'mensalidade'
-                    ? 'bg-teal-50 text-teal-800 border border-teal-200/50'
-                    : mod.billingType === 'reposicao'
-                    ? 'bg-purple-50 text-purple-800 border border-purple-200/50'
-                    : mod.billingType === 'pacote'
-                    ? 'bg-blue-50 text-blue-800 border border-blue-200/50'
-                    : 'bg-amber-50 text-amber-800 border border-amber-200/50'
-                }`}>
-                  {mod.billingType === 'mensalidade' 
-                    ? 'Mensalidade' 
-                    : mod.billingType === 'reposicao'
-                    ? 'Reposição'
-                    : mod.billingType === 'pacote'
-                    ? `Pacote (${mod.packageClasses || 10} aulas)`
-                    : 'Aula Avulsa'}
-                </span>
+      {/* Barra de Organização: Filtro por Tipo, Exibição (Blocos / Lista) e Ordenação */}
+      <div className="bg-white rounded-2xl border border-zinc-200 p-3.5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-1 bg-zinc-100 p-1 rounded-xl">
+          {[
+            { key: 'all', label: `Todos (${countsByType.all})` },
+            { key: 'mensalidade', label: `Mensalidade (${countsByType.mensalidade})` },
+            { key: 'pacote', label: `Pacote (${countsByType.pacote})` },
+            { key: 'aula_avulsa', label: `Avulsa (${countsByType.aula_avulsa})` },
+            { key: 'reposicao', label: `Reposição (${countsByType.reposicao})` },
+          ].map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setTypeFilter(opt.key as 'all' | BillingType)}
+              className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                typeFilter === opt.key
+                  ? 'bg-white text-zinc-900 shadow-2xs font-bold'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
-                <button
-                  onClick={() => onToggleStatus(mod.id)}
-                  className="text-xs text-zinc-400 hover:text-zinc-700"
-                  title="Ativar/Desativar"
-                >
-                  {mod.active ? (
-                    <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">Ativa</span>
-                  ) : (
-                    <span className="text-[10px] font-semibold text-zinc-500 bg-zinc-200 px-2 py-0.5 rounded">Inativa</span>
-                  )}
-                </button>
-              </div>
-
-              <h3 className="text-base font-bold text-zinc-900 mb-1">
-                {mod.name}
-              </h3>
-
-              <p className="text-xs text-zinc-600 line-clamp-2 mb-3 leading-relaxed">
-                {mod.description}
-              </p>
-
-              {mod.billingType === 'reposicao' ? (
-                <div className="p-2.5 rounded-xl bg-purple-50/70 border border-purple-200/60 my-2 text-xs">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-purple-700 block">
-                    Comissão do Professor Substituto
-                  </span>
-                  <div className="text-lg font-bold font-mono text-purple-950 mt-0.5">
-                    + R$ {(mod.additionalTeacherFee || 0).toFixed(2)}
-                  </div>
-                  <p className="text-[10px] text-purple-700/80 mt-0.5">
-                    Valor adicional creditado quando a reposição é em outro professor
-                  </p>
-                </div>
-              ) : mod.billingType === 'pacote' ? (
-                <div className="my-2 p-2.5 rounded-xl bg-blue-50/50 border border-blue-100">
-                  <div className="flex items-baseline gap-1">
-                    <span className="text-2xl font-extrabold font-mono text-zinc-900 tabular-nums">
-                      R$ {mod.price.toFixed(2)}
-                    </span>
-                    <span className="text-xs text-zinc-500 font-medium">
-                      / pacote total
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 mt-1 text-[11px] text-blue-900 font-semibold">
-                    <Package className="w-3.5 h-3.5 text-blue-600" />
-                    <span>{mod.packageClasses || 10} aulas / atendimentos</span>
-                    {mod.packageClasses && mod.packageClasses > 0 && (
-                      <span className="text-zinc-500 font-normal">
-                        (R$ {(mod.price / mod.packageClasses).toFixed(2)}/aula)
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex items-baseline gap-1 my-2">
-                  <span className="text-2xl font-extrabold font-mono text-zinc-900 tabular-nums">
-                    R$ {mod.price.toFixed(2)}
-                  </span>
-                  <span className="text-xs text-zinc-500">
-                    {mod.billingType === 'mensalidade' ? '/mês' : '/sessão'}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* Bottom Actions: Edit and Delete */}
-            <div className="pt-3 border-t border-zinc-100 flex items-center justify-between text-xs text-zinc-500">
-              <span className="flex items-center gap-1.5 text-[11px]">
-                {mod.billingType === 'pacote' ? (
-                  <Package className="w-3.5 h-3.5 text-blue-600" />
-                ) : (
-                  <Calendar className="w-3.5 h-3.5 text-teal-600" />
-                )}
-                <span>
-                  {mod.billingType === 'mensalidade'
-                    ? `${mod.daysPerWeek} dias/semana`
-                    : mod.billingType === 'reposicao'
-                    ? 'Reposição'
-                    : mod.billingType === 'pacote'
-                    ? `${mod.packageClasses || 10} aulas (Pacote Total)`
-                    : 'Aula Avulsa'}
-                </span>
-              </span>
-
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => handleOpenEdit(mod)}
-                  className="p-1.5 rounded-lg text-zinc-500 hover:text-teal-700 hover:bg-teal-50 transition-colors"
-                  title="Editar Modalidade"
-                >
-                  <Edit3 className="w-4 h-4" />
-                </button>
-
-                <button
-                  onClick={() => {
-                    if (confirm(`Deseja realmente excluir a modalidade "${mod.name}"?`)) {
-                      onDeleteModality(mod.id);
-                    }
-                  }}
-                  className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                  title="Excluir Modalidade"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 bg-zinc-100 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setViewMode('blocks')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                viewMode === 'blocks'
+                  ? 'bg-white text-teal-900 shadow-2xs font-bold'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+              title="Agrupar modalidades em blocos separados por tipo"
+            >
+              <Layers className="w-3.5 h-3.5 text-teal-700" />
+              <span>Por Blocos</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                viewMode === 'grid'
+                  ? 'bg-white text-teal-900 shadow-2xs font-bold'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+              title="Exibir todas as modalidades juntas em grade única"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-zinc-600" />
+              <span>Lista Única</span>
+            </button>
           </div>
-        ))}
+
+          <div className="inline-flex items-center gap-1.5 bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1">
+            <ArrowUpDown className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+            <span className="text-zinc-500 font-medium">Ordenar:</span>
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as ModalitySortMode)}
+              className="bg-transparent text-zinc-900 font-semibold focus:outline-none cursor-pointer"
+              aria-label="Ordenação das modalidades"
+            >
+              <option value="alpha_asc">Alfabética (A → Z)</option>
+              <option value="alpha_desc">Alfabética (Z → A)</option>
+              <option value="type_alpha">Tipo de Modalidade + A → Z</option>
+              <option value="price_asc">Menor Valor (R$)</option>
+              <option value="price_desc">Maior Valor (R$)</option>
+            </select>
+          </div>
+        </div>
       </div>
+
+      {/* Modalities Content */}
+      {filteredAndSortedModalities.length === 0 ? (
+        <div className="bg-white rounded-2xl border border-zinc-200 p-8 text-center text-xs text-zinc-500 italic">
+          Nenhuma modalidade encontrada para o filtro selecionado.
+        </div>
+      ) : viewMode === 'blocks' ? (
+        <div className="space-y-6">
+          {groupedBlocks.map((block) => {
+            const badgeColors =
+              block.type === 'mensalidade'
+                ? 'bg-teal-50 text-teal-800 border-teal-200'
+                : block.type === 'pacote'
+                ? 'bg-blue-50 text-blue-800 border-blue-200'
+                : block.type === 'aula_avulsa'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-purple-50 text-purple-800 border-purple-200';
+
+            return (
+              <section key={block.type} className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-zinc-200">
+                  <div className="flex items-center gap-2.5">
+                    <span className={`px-2.5 py-0.5 rounded-lg border text-xs font-bold ${badgeColors}`}>
+                      {block.title}
+                    </span>
+                    <span className="text-xs text-zinc-500">{block.subtitle}</span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-zinc-500">
+                    {block.items.length} {block.items.length === 1 ? 'modalidade' : 'modalidades'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {block.items.map(renderModalityCard)}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filteredAndSortedModalities.map(renderModalityCard)}
+        </div>
+      )}
 
       {/* Modal: Cadastrar ou Editar Modalidade */}
       {isModalOpen && (

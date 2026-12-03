@@ -52,6 +52,7 @@ import {
   roundCurrency,
 } from '../../utils/enrollmentPricing';
 import { calculateStudioTenure } from '../../utils/studentTenure';
+import { sortModalities } from '../../utils/modalitySort';
 
 const WEEKDAY_ORDER = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
@@ -733,18 +734,18 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       
       {/* Header */}
-      <div className="bg-white rounded-2xl border border-zinc-200 p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-zinc-200 p-4 sm:p-5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 mb-1">
+          <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 mb-0.5">
             <Users className="w-4 h-4" />
             <span>
               {canViewFinancialInfo ? '2.4 Cadastros / Alunos, Fotos & Contrato' : '2.4 Cadastros / Alunos & Matrículas'}
             </span>
           </div>
-          <h2 className="text-xl font-bold text-zinc-900">
+          <h2 className="text-lg sm:text-xl font-bold text-zinc-900">
             {canViewFinancialInfo ? 'Cadastro de Alunos & Emissão de Contratos' : 'Cadastro de Alunos & Grade'}
           </h2>
           <p className="text-xs text-zinc-500">
@@ -756,7 +757,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
         <button
           onClick={handleOpenAdd}
-          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white font-semibold text-xs transition-colors shadow-2xs"
+          className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white font-semibold text-xs transition-colors shadow-2xs shrink-0"
         >
           <UserPlus className="w-4 h-4 text-teal-400" />
           <span>Cadastrar Aluno & Matrícula</span>
@@ -764,10 +765,10 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="bg-white rounded-2xl border border-zinc-200 p-4 shadow-2xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 text-xs">
+      <div className="bg-white rounded-2xl border border-zinc-200 p-3.5 shadow-2xs flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5 text-xs">
         
         {/* Search Input */}
-        <div className="relative flex-1 max-w-md">
+        <div className="relative flex-1 min-w-0 xl:max-w-md">
           <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
@@ -785,7 +786,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
           <div className="flex items-center gap-1 bg-zinc-100 p-1 rounded-xl">
             <button
               onClick={() => setStatusFilter('all')}
-              className={`px-3 py-1 rounded-lg font-medium transition-colors ${
+              className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
                 statusFilter === 'all' ? 'bg-white text-zinc-900 shadow-2xs font-bold' : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
@@ -793,7 +794,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             </button>
             <button
               onClick={() => setStatusFilter('ativo')}
-              className={`px-3 py-1 rounded-lg font-medium transition-colors ${
+              className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
                 statusFilter === 'ativo' ? 'bg-white text-zinc-900 shadow-2xs font-bold' : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
@@ -801,7 +802,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             </button>
             <button
               onClick={() => setStatusFilter('inativo')}
-              className={`px-3 py-1 rounded-lg font-medium transition-colors ${
+              className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
                 statusFilter === 'inativo' ? 'bg-white text-zinc-900 shadow-2xs font-bold' : 'text-zinc-600 hover:text-zinc-900'
               }`}
             >
@@ -853,392 +854,617 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
       {/* Students Data Grid */}
       <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xs overflow-hidden">
-        {/* Barra de Rolagem Horizontal Superior Sincronizada */}
-        <div
-          ref={topScrollRef}
-          onScroll={() => syncHorizontalScroll(topScrollRef.current, tableScrollRef.current, 'top')}
-          className={`overflow-x-auto bg-zinc-50 border-b border-zinc-200/80 ${
-            hasHorizontalOverflow ? 'block' : 'hidden'
-          }`}
-          aria-label="Barra de rolagem horizontal superior da lista de alunos"
-        >
-          <div ref={topScrollInnerRef} className="h-3" />
+        {/* Vista Mobile / Tablet (< lg): Cartões completos sem rolagem horizontal */}
+        <div className="lg:hidden divide-y divide-zinc-100">
+          <div className="px-4 py-2.5 bg-zinc-50/80 border-b border-zinc-200 flex items-center justify-between text-[11px] font-semibold text-zinc-500 uppercase">
+            <span>Alunos ({filteredStudents.length})</span>
+            <button
+              type="button"
+              onClick={() => setSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'))}
+              className="inline-flex items-center gap-1.5 hover:text-zinc-900 cursor-pointer uppercase"
+            >
+              <span>Ordenar</span>
+              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200/70 text-[10px] font-mono font-bold">
+                {sortOrder === 'asc' ? 'A→Z' : 'Z→A'}
+              </span>
+            </button>
+          </div>
+          {filteredStudents.length === 0 ? (
+            <div className="px-4 py-8 text-center text-xs text-zinc-400 italic">
+              Nenhum aluno encontrado com os filtros selecionados.
+            </div>
+          ) : (
+            filteredStudents.map((student) => {
+              const billing = student.enrollment
+                ? getEffectiveBillingStatus(student.enrollment, student.createdAt)
+                : null;
+              const isOverdue = billing?.status === 'vencido';
+              const isUpcoming = billing?.status === 'a_vencer';
+              const tenure = student.enrollment ? calculateStudioTenure(student.enrollment.startDate) : null;
+
+              return (
+                <div key={student.id} className="p-4 space-y-3 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {student.photoUrl ? (
+                        <img
+                          src={student.photoUrl}
+                          alt={student.name}
+                          className="w-9 h-9 rounded-full object-cover ring-2 ring-teal-500/30 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-full bg-teal-100 text-teal-900 flex items-center justify-center font-bold text-xs shrink-0">
+                          {student.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            onClick={() => onSelectStudentDetail(student)}
+                            className="font-bold text-zinc-900 hover:text-teal-700 hover:underline text-left"
+                          >
+                            {student.name}
+                          </button>
+                          <span className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                            student.status === 'ativo'
+                              ? 'bg-teal-50 text-teal-800 border border-teal-200/60'
+                              : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
+                          }`}>
+                            {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-zinc-500 mt-0.5">
+                          {student.phone} · Nasc: {student.birthDate}
+                        </div>
+                      </div>
+                    </div>
+
+                    {canViewFinancialInfo && student.enrollment && (
+                      <div className="text-right shrink-0">
+                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                          isOverdue
+                            ? 'bg-rose-100 text-rose-800'
+                            : isUpcoming
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}>
+                          {isOverdue ? 'Vencida' : isUpcoming ? `Dia ${student.enrollment.dueDay}` : 'Pago'}
+                        </span>
+                        <div className="text-[11px] font-mono font-bold text-teal-900 mt-0.5">
+                          R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-zinc-50/80 p-2.5 rounded-xl border border-zinc-100">
+                    <div className="min-w-0">
+                      <span className="text-zinc-400 text-[10px] uppercase font-semibold block">Endereço & E-mail</span>
+                      <div className="truncate text-zinc-800">{student.address || 'Endereço não cadastrado'}</div>
+                      <div className="truncate text-zinc-500">{student.email || 'E-mail não cadastrado'}</div>
+                    </div>
+                    <div>
+                      <span className="text-zinc-400 text-[10px] uppercase font-semibold block">Matrícula & Tempo no Studio</span>
+                      {student.enrollment ? (
+                        <div>
+                          <span className="font-semibold text-zinc-900 block">{student.enrollment.modalityName}</span>
+                          <span className="text-zinc-600 block">
+                            {formatEnrollmentScheduleSummary(student.enrollment)} · {formatEnrollmentInstructorsSummary(student.enrollment)}
+                          </span>
+                          {tenure && (
+                            <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200/70 text-[10px] font-bold">
+                              <Clock className="w-3 h-3" />
+                              {tenure.label} (Início: {tenure.startFormatted})
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            const defaultDays = ['Segunda', 'Quarta'];
+                            const defaultInstId = instructors[0]?.id || '';
+                            const info = getAvailableSlotsForEnrollment(operatingConfig, defaultInstId, defaultDays);
+                            const defaultTime = info.slots[0] || '08:00';
+                            setMatriculaModalStudent(student);
+                            setSelectedModalityId(modalities[0]?.id || '');
+                            setInstructorId(defaultInstId);
+                            setSelectedDays(defaultDays);
+                            setScheduleTime(defaultTime);
+                            setScheduleSlots(defaultDays.map(day => buildSlotForDay(day, defaultInstId, defaultTime)));
+                            setDueDayInput('10');
+                            setStartDate(toLocalIsoDate(new Date()));
+                            setHasRecurringDiscount(false);
+                            setRecurringDiscountPercent('5');
+                            setRecurringDiscountReason('Indicação / Matrícula em Família');
+                          }}
+                          className="text-teal-700 font-semibold hover:underline"
+                        >
+                          + Vincular Matrícula
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {student.status === 'ativo' ? (
+                      <button
+                        onClick={() => onToggleStudentStatus?.(student.id)}
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[11px]"
+                      >
+                        <UserX className="w-3 h-3 text-amber-700" />
+                        <span>Inativar</span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => onToggleStudentStatus?.(student.id)}
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold text-[11px]"
+                      >
+                        <UserCheck className="w-3 h-3 text-teal-700" />
+                        <span>Reativar</span>
+                      </button>
+                    )}
+                    {canViewFinancialInfo && (
+                      <button
+                        onClick={() => setStudentToContract(student)}
+                        className="flex items-center gap-1 px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold text-[11px] border border-teal-200/60"
+                      >
+                        <FileCheck className="w-3 h-3 text-teal-700" />
+                        <span>Contrato</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleOpenDuplicate(student)}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold text-[11px] border border-indigo-200/70"
+                    >
+                      <Copy className="w-3 h-3 text-indigo-700" />
+                      <span>Duplicar</span>
+                    </button>
+                    <button
+                      onClick={() => handleOpenEdit(student)}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-200 text-zinc-700 hover:bg-zinc-100 font-medium text-[11px]"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      <span>Editar</span>
+                    </button>
+                    <button
+                      onClick={() => onSelectStudentDetail(student)}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg border border-zinc-200 text-teal-800 hover:bg-zinc-100 font-medium text-[11px]"
+                    >
+                      <FileText className="w-3 h-3" />
+                      <span>Prontuário</span>
+                    </button>
+                    <a
+                      href={`https://wa.me/55${student.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
+                        canViewFinancialInfo && isOverdue
+                          ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}.`
+                          : `Olá ${student.name.split(' ')[0]}! Tudo bem? Aqui é do Studio Ana Paula Rodrigues Pilates e Fisioterapia.`
+                      )}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-medium"
+                    >
+                      <MessageSquare className="w-3 h-3" />
+                      <span>WhatsApp</span>
+                    </a>
+                    <button
+                      onClick={() => onDeleteStudent(student.id)}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-200 bg-rose-50/70 text-rose-700 hover:bg-rose-100 text-[11px] font-medium"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Excluir</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
 
-        <div
-          ref={tableScrollRef}
-          onScroll={() => syncHorizontalScroll(tableScrollRef.current, topScrollRef.current, 'bottom')}
-          className="overflow-x-auto"
-        >
-          <table ref={tableElRef} className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-zinc-50/80 border-b border-zinc-200 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
-                <th className="px-4 py-3">
-                  <button
-                    type="button"
-                    onClick={() => setSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'))}
-                    className="inline-flex items-center gap-1.5 hover:text-zinc-900 transition-colors cursor-pointer uppercase"
-                    title="Alternar ordenação alfabética (A–Z / Z–A)"
-                  >
-                    <span>Foto / Aluno</span>
-                    <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200/70 text-[10px] font-mono font-bold">
-                      {sortOrder === 'asc' ? 'A→Z' : 'Z→A'}
-                    </span>
-                  </button>
-                </th>
-                <th className="px-4 py-3">Endereço & E-mail</th>
-                <th className="px-4 py-3">Matrícula & Horário</th>
-                <th className="px-4 py-3">Tempo no Studio</th>
-                <th className="px-4 py-3">Professor</th>
-                {canViewFinancialInfo && (
-                  <th className="px-4 py-3 text-center">Mensalidade</th>
-                )}
-                <th className="px-4 py-3 text-right">
-                  {canViewFinancialInfo ? 'Contrato & Ações' : 'Ações'}
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-zinc-100">
-              {filteredStudents.length === 0 ? (
-                <tr>
-                  <td colSpan={canViewFinancialInfo ? 7 : 6} className="px-4 py-8 text-center text-zinc-400 italic">
-                    Nenhum aluno encontrado com os filtros selecionados.
-                  </td>
+        {/* Vista Desktop (>= lg): Tabela fixa 100% ajustada à largura da página sem barra de rolagem horizontal */}
+        <div className="hidden lg:block">
+          {/* Barra de rolagem superior sincronizada (aparece apenas como fallback caso haja zoom extremo) */}
+          <div
+            ref={topScrollRef}
+            onScroll={() => syncHorizontalScroll(topScrollRef.current, tableScrollRef.current, 'top')}
+            className={`overflow-x-auto bg-zinc-50 border-b border-zinc-200/80 ${
+              hasHorizontalOverflow ? 'block' : 'hidden'
+            }`}
+            aria-label="Barra de rolagem horizontal superior da lista de alunos"
+          >
+            <div ref={topScrollInnerRef} className="h-3" />
+          </div>
+
+          <div
+            ref={tableScrollRef}
+            onScroll={() => syncHorizontalScroll(tableScrollRef.current, topScrollRef.current, 'bottom')}
+            className="overflow-x-auto"
+          >
+            <table ref={tableElRef} className="w-full table-fixed text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-zinc-50/80 border-b border-zinc-200 text-[10px] xl:text-[11px] font-semibold text-zinc-500 uppercase tracking-tight xl:tracking-normal leading-tight">
+                  <th className={`${canViewFinancialInfo ? 'w-[19%]' : 'w-[22%]'} px-2 xl:px-3 py-2.5`}>
+                    <button
+                      type="button"
+                      onClick={() => setSortOrder(prev => (prev === 'asc' ? 'desc' : 'asc'))}
+                      className="inline-flex items-center gap-1 hover:text-zinc-900 transition-colors cursor-pointer uppercase text-left"
+                      title="Alternar ordenação alfabética (A–Z / Z–A)"
+                    >
+                      <span>Foto / Aluno</span>
+                      <span className="px-1 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200/70 text-[9.5px] font-mono font-bold shrink-0">
+                        {sortOrder === 'asc' ? 'A→Z' : 'Z→A'}
+                      </span>
+                    </button>
+                  </th>
+                  <th className={`${canViewFinancialInfo ? 'w-[13%]' : 'w-[15%]'} px-2 xl:px-3 py-2.5`}>
+                    Endereço & E-mail
+                  </th>
+                  <th className={`${canViewFinancialInfo ? 'w-[16%]' : 'w-[18%]'} px-2 xl:px-3 py-2.5`}>
+                    Matrícula & Horário
+                  </th>
+                  <th className={`${canViewFinancialInfo ? 'w-[11%]' : 'w-[12%]'} px-2 xl:px-3 py-2.5`}>
+                    Tempo no Studio
+                  </th>
+                  <th className={`${canViewFinancialInfo ? 'w-[11%]' : 'w-[13%]'} px-2 xl:px-3 py-2.5`}>
+                    Professor
+                  </th>
+                  {canViewFinancialInfo && (
+                    <th className="w-[11%] px-2 xl:px-3 py-2.5 text-center">Mensalidade</th>
+                  )}
+                  <th className={`${canViewFinancialInfo ? 'w-[19%]' : 'w-[20%]'} px-2 xl:px-3 py-2.5 text-right`}>
+                    {canViewFinancialInfo ? 'Contrato & Ações' : 'Ações'}
+                  </th>
                 </tr>
-              ) : (
-                filteredStudents.map((student) => {
-                  const billing = student.enrollment
-                    ? getEffectiveBillingStatus(student.enrollment, student.createdAt)
-                    : null;
-                  const isOverdue = billing?.status === 'vencido';
-                  const isUpcoming = billing?.status === 'a_vencer';
+              </thead>
+              <tbody className="divide-y divide-zinc-100">
+                {filteredStudents.length === 0 ? (
+                  <tr>
+                    <td colSpan={canViewFinancialInfo ? 7 : 6} className="px-4 py-8 text-center text-zinc-400 italic">
+                      Nenhum aluno encontrado com os filtros selecionados.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredStudents.map((student) => {
+                    const billing = student.enrollment
+                      ? getEffectiveBillingStatus(student.enrollment, student.createdAt)
+                      : null;
+                    const isOverdue = billing?.status === 'vencido';
+                    const isUpcoming = billing?.status === 'a_vencer';
 
-                  return (
-                    <tr key={student.id} className="hover:bg-zinc-50/70 transition-colors">
-                      
-                      {/* Photo + Name + Phone */}
-                      <td className="px-4 py-3.5">
-                        <div className="flex items-center gap-3">
-                          {student.photoUrl ? (
-                            <img
-                              src={student.photoUrl}
-                              alt={student.name}
-                              className="w-9 h-9 rounded-full object-cover ring-2 ring-teal-500/30 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-9 h-9 rounded-full bg-teal-100 text-teal-900 flex items-center justify-center font-bold text-xs shrink-0">
-                              {student.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
-                            </div>
-                          )}
-                          <div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <button
-                                onClick={() => onSelectStudentDetail(student)}
-                                className="font-bold text-zinc-900 hover:text-teal-700 hover:underline block text-left"
-                              >
-                                {student.name}
-                              </button>
-                              <span className={`inline-block px-1.5 py-0.2 rounded text-[10px] font-bold ${
-                                student.status === 'ativo'
-                                  ? 'bg-teal-50 text-teal-800 border border-teal-200/60'
-                                  : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
-                              }`}>
-                                {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-zinc-500 flex items-center gap-1.5 mt-0.5">
-                              <span>{student.phone}</span>
-                              <span>·</span>
-                              <span>Nasc: {student.birthDate}</span>
-                            </div>
-                            <div className="flex items-center gap-1.5 mt-1">
-                              <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium ${
-                                student.consentImageUse 
-                                  ? 'bg-teal-50 text-teal-700 border border-teal-200/60' 
-                                  : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
-                              }`}>
-                                <span>Redes:</span>
-                                <strong>{student.consentImageUse ? 'Sim' : 'Não'}</strong>
-                              </span>
-                              <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[10px] font-medium ${
-                                student.consentMedicalCertificate 
-                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' 
-                                  : 'bg-amber-50 text-amber-700 border border-amber-200/60'
-                              }`}>
-                                <span>Atestado:</span>
-                                <strong>{student.consentMedicalCertificate ? 'Ciente' : 'Não'}</strong>
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                      </td>
-
-                      {/* Address & Email */}
-                      <td className="px-4 py-3.5 max-w-xs">
-                        <div className="text-zinc-800 font-medium truncate flex items-center gap-1" title={student.address}>
-                          <MapPin className="w-3 h-3 text-zinc-400 shrink-0" />
-                          <span className="truncate">{student.address || 'Endereço não cadastrado'}</span>
-                        </div>
-                        <div className="text-[11px] text-zinc-500 truncate mt-0.5 flex items-center gap-1">
-                          <Mail className="w-3 h-3 text-zinc-400 shrink-0" />
-                          <span className="truncate">{student.email || 'E-mail não cadastrado'}</span>
-                        </div>
-                      </td>
-
-                      {/* Modality & Schedule */}
-                      <td className="px-4 py-3.5 max-w-xs">
-                        {student.enrollment ? (
-                          <div>
-                            <span className="font-semibold text-zinc-900 block truncate">
-                              {student.enrollment.modalityName}
-                            </span>
-                            {hasDistinctSlotTimesOrInstructors(student.enrollment) ? (
-                              <div className="flex flex-wrap gap-1 mt-0.5">
-                                {getEnrollmentSlots(student.enrollment).map((sl) => (
-                                  <span
-                                    key={sl.day}
-                                    className="inline-flex items-center px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-700 font-mono text-[10px]"
-                                  >
-                                    {sl.day.slice(0, 3)} {sl.time}
-                                  </span>
-                                ))}
-                              </div>
+                    return (
+                      <tr key={student.id} className="hover:bg-zinc-50/70 transition-colors align-top">
+                        
+                        {/* Photo + Name + Phone */}
+                        <td className="px-2.5 xl:px-3 py-3">
+                          <div className="flex items-start gap-2 min-w-0">
+                            {student.photoUrl ? (
+                              <img
+                                src={student.photoUrl}
+                                alt={student.name}
+                                className="w-8 h-8 rounded-full object-cover ring-2 ring-teal-500/30 shrink-0 mt-0.5"
+                              />
                             ) : (
-                              <span className="text-[11px] text-zinc-500 block truncate">
-                                {formatEnrollmentScheduleSummary(student.enrollment)}
-                              </span>
+                              <div className="w-8 h-8 rounded-full bg-teal-100 text-teal-900 flex items-center justify-center font-bold text-[11px] shrink-0 mt-0.5">
+                                {student.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
+                              </div>
                             )}
-                            {student.enrollment.startDate && (
-                              <span className="text-[10px] text-teal-700 font-mono block mt-0.5">
-                                Início na agenda: {student.enrollment.startDate.split('-').reverse().join('/')}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              const defaultDays = ['Segunda', 'Quarta'];
-                              const defaultInstId = instructors[0]?.id || '';
-                              const info = getAvailableSlotsForEnrollment(operatingConfig, defaultInstId, defaultDays);
-                              const defaultTime = info.slots[0] || '08:00';
-                              setMatriculaModalStudent(student);
-                              setSelectedModalityId(modalities[0]?.id || '');
-                              setInstructorId(defaultInstId);
-                              setSelectedDays(defaultDays);
-                              setScheduleTime(defaultTime);
-                              setScheduleSlots(
-                                defaultDays.map(day => buildSlotForDay(day, defaultInstId, defaultTime))
-                              );
-                              setDueDayInput('10');
-                              setStartDate(toLocalIsoDate(new Date()));
-                              setHasRecurringDiscount(false);
-                              setRecurringDiscountPercent('5');
-                              setRecurringDiscountReason('Indicação / Matrícula em Família');
-                            }}
-                            className="text-xs text-teal-700 font-semibold hover:underline flex items-center gap-1"
-                          >
-                            <BookmarkCheck className="w-3.5 h-3.5" />
-                            <span>+ Vincular Matrícula</span>
-                          </button>
-                        )}
-                      </td>
-
-                      {/* Tempo no Studio */}
-                      <td className="px-4 py-3.5">
-                        {student.enrollment ? (
-                          (() => {
-                            const tenure = calculateStudioTenure(student.enrollment.startDate);
-                            if (!tenure) {
-                              return (
-                                <span className="text-[11px] text-zinc-400 italic">
-                                  Início não informado
-                                </span>
-                              );
-                            }
-                            return (
-                              <div className="whitespace-nowrap">
-                                <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold ${
-                                    tenure.isFuture
-                                      ? 'bg-amber-50 text-amber-800 border border-amber-200/70'
-                                      : 'bg-teal-50 text-teal-800 border border-teal-200/70'
-                                  }`}
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <button
+                                  onClick={() => onSelectStudentDetail(student)}
+                                  className="font-bold text-zinc-900 hover:text-teal-700 hover:underline text-left leading-tight break-words"
                                 >
-                                  <Clock className="w-3 h-3 shrink-0" />
-                                  <span>{tenure.label}</span>
-                                </span>
-                                <span className="text-[10px] text-zinc-500 font-mono block mt-1">
-                                  Início: {tenure.startFormatted}
+                                  {student.name}
+                                </button>
+                                <span className={`inline-block px-1.5 py-0.2 rounded text-[9.5px] font-bold shrink-0 ${
+                                  student.status === 'ativo'
+                                    ? 'bg-teal-50 text-teal-800 border border-teal-200/60'
+                                    : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
+                                }`}>
+                                  {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
                                 </span>
                               </div>
-                            );
-                          })()
-                        ) : (
-                          <span className="text-zinc-400 italic">-</span>
-                        )}
-                      </td>
-
-                      {/* Instructor */}
-                      <td className="px-4 py-3.5 text-zinc-800">
-                        {student.enrollment ? (
-                          <div>
-                            <span className="font-medium block">
-                              {formatEnrollmentInstructorsSummary(student.enrollment)}
-                            </span>
-                            {getEnrollmentInstructorShares(student.enrollment).length > 1 && (
-                              <span className="text-[10px] text-teal-700 font-semibold block">
-                                {canViewFinancialInfo ? 'Comissão dividida' : 'Professores alternados'}
-                              </span>
-                            )}
+                              <div className="text-[10.5px] text-zinc-500 mt-0.5 leading-tight break-words">
+                                <span>{student.phone}</span>
+                                <span className="mx-1">·</span>
+                                <span>Nasc: {student.birthDate}</span>
+                              </div>
+                              <div className="flex items-center flex-wrap gap-1 mt-1">
+                                <span className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9.5px] font-medium ${
+                                  student.consentImageUse 
+                                    ? 'bg-teal-50 text-teal-700 border border-teal-200/60' 
+                                    : 'bg-zinc-100 text-zinc-600 border border-zinc-200'
+                                }`}>
+                                  <span>Redes:</span>
+                                  <strong>{student.consentImageUse ? 'Sim' : 'Não'}</strong>
+                                </span>
+                                <span className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[9.5px] font-medium ${
+                                  student.consentMedicalCertificate 
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' 
+                                    : 'bg-amber-50 text-amber-700 border border-amber-200/60'
+                                }`}>
+                                  <span>Atestado:</span>
+                                  <strong>{student.consentMedicalCertificate ? 'Ciente' : 'Não'}</strong>
+                                </span>
+                              </div>
+                            </div>
                           </div>
-                        ) : (
-                          <span className="text-zinc-400 italic">-</span>
-                        )}
-                      </td>
+                        </td>
 
-                      {/* Monthly Fee & Status */}
-                      {canViewFinancialInfo && (
-                        <td className="px-4 py-3.5 text-center">
+                        {/* Address & Email */}
+                        <td className="px-2.5 xl:px-3 py-3">
+                          <div className="min-w-0 space-y-1">
+                            <div
+                              className="text-zinc-800 font-medium truncate flex items-center gap-1 text-[11px]"
+                              title={student.address || 'Endereço não cadastrado'}
+                            >
+                              <MapPin className="w-3 h-3 text-zinc-400 shrink-0" />
+                              <span className="truncate">{student.address || 'Não cadastrado'}</span>
+                            </div>
+                            <div
+                              className="text-[10.5px] text-zinc-500 truncate flex items-center gap-1"
+                              title={student.email || 'E-mail não cadastrado'}
+                            >
+                              <Mail className="w-3 h-3 text-zinc-400 shrink-0" />
+                              <span className="truncate">{student.email || 'Não cadastrado'}</span>
+                            </div>
+                          </div>
+                        </td>
+
+                        {/* Modality & Schedule */}
+                        <td className="px-2.5 xl:px-3 py-3">
                           {student.enrollment ? (
-                            <div>
-                              <span className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-bold ${
-                                isOverdue
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : isUpcoming
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-emerald-100 text-emerald-800'
-                              }`}>
-                                {isOverdue
-                                  ? 'Vencida'
-                                  : isUpcoming
-                                  ? `A Vencer (Dia ${student.enrollment.dueDay})`
-                                  : 'Em Dia / Pago'}
+                            <div className="min-w-0 space-y-1">
+                              <span
+                                className="font-semibold text-zinc-900 block leading-snug break-words text-[11px]"
+                                title={student.enrollment.modalityName}
+                              >
+                                {student.enrollment.modalityName}
                               </span>
-                              {hasEnrollmentRecurringDiscount(student.enrollment) ? (
-                                <div className="mt-0.5 space-y-0.5">
-                                  <div className="text-[11px] font-mono font-bold text-teal-800">
-                                    R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
-                                  </div>
-                                  <div className="flex items-center justify-center gap-1 text-[10px]">
-                                    <span className="line-through font-mono text-zinc-400">
-                                      R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                              {hasDistinctSlotTimesOrInstructors(student.enrollment) ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {getEnrollmentSlots(student.enrollment).map((sl) => (
+                                    <span
+                                      key={sl.day}
+                                      className="inline-flex items-center px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-700 font-mono text-[9.5px]"
+                                    >
+                                      {sl.day.slice(0, 3)} {sl.time}
                                     </span>
-                                    <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
-                                      -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%
-                                    </span>
-                                  </div>
+                                  ))}
                                 </div>
                               ) : (
-                                <div className="text-[11px] font-mono text-zinc-600 mt-0.5">
-                                  R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
-                                </div>
+                                <span className="text-[10.5px] text-zinc-500 block leading-snug break-words">
+                                  {formatEnrollmentScheduleSummary(student.enrollment)}
+                                </span>
                               )}
                             </div>
                           ) : (
-                            <span className="text-zinc-400 text-[11px] italic">Sem plano</span>
+                            <button
+                              onClick={() => {
+                                const defaultDays = ['Segunda', 'Quarta'];
+                                const defaultInstId = instructors[0]?.id || '';
+                                const info = getAvailableSlotsForEnrollment(operatingConfig, defaultInstId, defaultDays);
+                                const defaultTime = info.slots[0] || '08:00';
+                                setMatriculaModalStudent(student);
+                                setSelectedModalityId(modalities[0]?.id || '');
+                                setInstructorId(defaultInstId);
+                                setSelectedDays(defaultDays);
+                                setScheduleTime(defaultTime);
+                                setScheduleSlots(
+                                  defaultDays.map(day => buildSlotForDay(day, defaultInstId, defaultTime))
+                                );
+                                setDueDayInput('10');
+                                setStartDate(toLocalIsoDate(new Date()));
+                                setHasRecurringDiscount(false);
+                                setRecurringDiscountPercent('5');
+                                setRecurringDiscountReason('Indicação / Matrícula em Família');
+                              }}
+                              className="text-[11px] text-teal-700 font-semibold hover:underline inline-flex items-center gap-1"
+                            >
+                              <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span>+ Matrícula</span>
+                            </button>
                           )}
                         </td>
-                      )}
 
-                      {/* Contract Button + Actions */}
-                      <td className="px-4 py-3.5 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          
-                          {/* BOTÃO INATIVAR / REATIVAR ALUNO (Requested by user) */}
-                          {student.status === 'ativo' ? (
-                            <button
-                              onClick={() => onToggleStudentStatus?.(student.id)}
-                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[11px] transition-colors shadow-2xs"
-                              title="Inativar aluno caso ele pare de fazer as aulas"
-                            >
-                              <UserX className="w-3.5 h-3.5 text-amber-700" />
-                              <span>Inativar</span>
-                            </button>
+                        {/* Tempo no Studio */}
+                        <td className="px-2 xl:px-3 py-3">
+                          {student.enrollment ? (
+                            (() => {
+                              const tenure = calculateStudioTenure(student.enrollment.startDate);
+                              if (!tenure) {
+                                return (
+                                  <span className="text-[10.5px] text-zinc-400 italic">
+                                    Não informado
+                                  </span>
+                                );
+                              }
+                              return (
+                                <div className="space-y-1">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold leading-tight ${
+                                      tenure.isFuture
+                                        ? 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                                        : 'bg-teal-50 text-teal-800 border border-teal-200/70'
+                                    }`}
+                                  >
+                                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                                    <span>{tenure.label}</span>
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500 font-mono block">
+                                    Início: {tenure.startFormatted}
+                                  </span>
+                                </div>
+                              );
+                            })()
                           ) : (
-                            <button
-                              onClick={() => onToggleStudentStatus?.(student.id)}
-                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold text-[11px] transition-colors shadow-2xs"
-                              title="Reativar aluno na plataforma"
-                            >
-                              <UserCheck className="w-3.5 h-3.5 text-teal-700" />
-                              <span>Reativar</span>
-                            </button>
+                            <span className="text-zinc-400 italic">-</span>
                           )}
+                        </td>
 
-                          {/* BOTÃO EMITIR CONTRATO (Requested by user) */}
-                          {canViewFinancialInfo && (
-                            <button
-                              onClick={() => setStudentToContract(student)}
-                              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold text-[11px] transition-colors border border-teal-200/60 shadow-2xs"
-                              title="Emitir Contrato com base no modelo padrão"
-                            >
-                              <FileCheck className="w-3.5 h-3.5 text-teal-700" />
-                              <span>Contrato</span>
-                            </button>
+                        {/* Instructor */}
+                        <td className="px-2 xl:px-3 py-3 text-zinc-800">
+                          {student.enrollment ? (
+                            <div className="min-w-0">
+                              <span className="font-medium block text-[11px] leading-snug break-words">
+                                {formatEnrollmentInstructorsSummary(student.enrollment)}
+                              </span>
+                              {getEnrollmentInstructorShares(student.enrollment).length > 1 && (
+                                <span className="text-[9.5px] text-teal-700 font-semibold block mt-0.5">
+                                  {canViewFinancialInfo ? 'Comissão dividida' : 'Profs. alternados'}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-zinc-400 italic">-</span>
                           )}
+                        </td>
 
-                          {/* BOTÃO DUPLICAR CADASTRO PARA NOVA MATRÍCULA */}
-                          <button
-                            onClick={() => handleOpenDuplicate(student)}
-                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold text-[11px] transition-colors border border-indigo-200/70 shadow-2xs"
-                            title="Duplicar cadastro deste aluno para ativar nova matrícula com outra modalidade"
-                          >
-                            <Copy className="w-3.5 h-3.5 text-indigo-700" />
-                            <span>Duplicar</span>
-                          </button>
+                        {/* Monthly Fee & Status */}
+                        {canViewFinancialInfo && (
+                          <td className="px-2 xl:px-3 py-3 text-center">
+                            {student.enrollment ? (
+                              <div>
+                                <span className={`inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-tight ${
+                                  isOverdue
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : isUpcoming
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-emerald-100 text-emerald-800'
+                                }`}>
+                                  {isOverdue
+                                    ? 'Vencida'
+                                    : isUpcoming
+                                    ? `Dia ${student.enrollment.dueDay}`
+                                    : 'Em Dia'}
+                                </span>
+                                {hasEnrollmentRecurringDiscount(student.enrollment) ? (
+                                  <div className="mt-0.5 space-y-0.5">
+                                    <div className="text-[10.5px] font-mono font-bold text-teal-800">
+                                      R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
+                                    </div>
+                                    <div className="flex items-center justify-center flex-wrap gap-0.5 text-[9.5px]">
+                                      <span className="line-through font-mono text-zinc-400">
+                                        R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                                      </span>
+                                      <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                                        -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%
+                                      </span>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="text-[10.5px] font-mono text-zinc-600 mt-0.5">
+                                    R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-zinc-400 text-[10.5px] italic">Sem plano</span>
+                            )}
+                          </td>
+                        )}
 
-                          {/* BOTÃO EDITAR ALUNO */}
-                          <button
-                            onClick={() => handleOpenEdit(student)}
-                            className="p-1.5 rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
-                            title="Editar Dados, Fotos e Matrícula"
-                          >
-                            <Edit3 className="w-4 h-4 text-zinc-700" />
-                          </button>
+                        {/* Contract Button + Actions */}
+                        <td className="px-2.5 xl:px-3 py-3 text-right">
+                          <div className="flex flex-col items-end gap-1.5">
+                            {/* Linha 1: Ações principais da matrícula e contrato */}
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              {student.status === 'ativo' ? (
+                                <button
+                                  onClick={() => onToggleStudentStatus?.(student.id)}
+                                  className="inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[10px] transition-colors shadow-2xs"
+                                  title="Inativar aluno caso ele pare de fazer as aulas"
+                                >
+                                  <UserX className="w-3 h-3 text-amber-700 shrink-0" />
+                                  <span>Inativar</span>
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => onToggleStudentStatus?.(student.id)}
+                                  className="inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md border border-teal-300 bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold text-[10px] transition-colors shadow-2xs"
+                                  title="Reativar aluno na plataforma"
+                                >
+                                  <UserCheck className="w-3 h-3 text-teal-700 shrink-0" />
+                                  <span>Reativar</span>
+                                </button>
+                              )}
 
-                          <button
-                            onClick={() => onSelectStudentDetail(student)}
-                            className="p-1.5 rounded-lg text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
-                            title="Ver Prontuário & Observações"
-                          >
-                            <FileText className="w-4 h-4 text-teal-700" />
-                          </button>
+                              {canViewFinancialInfo && (
+                                <button
+                                  onClick={() => setStudentToContract(student)}
+                                  className="inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md bg-teal-50 hover:bg-teal-100 text-teal-800 font-semibold text-[10px] transition-colors border border-teal-200/60 shadow-2xs"
+                                  title="Emitir Contrato com base no modelo padrão"
+                                >
+                                  <FileCheck className="w-3 h-3 text-teal-700 shrink-0" />
+                                  <span>Contrato</span>
+                                </button>
+                              )}
 
-                          {/* BOTÃO EXCLUIR CADASTRO */}
-                          <button
-                            onClick={() => onDeleteStudent(student.id)}
-                            className="p-1.5 rounded-lg text-zinc-600 hover:bg-rose-50 hover:text-rose-700 transition-colors"
-                            title="Excluir cadastro permanentemente"
-                          >
-                            <Trash2 className="w-4 h-4 text-rose-600" />
-                          </button>
+                              <button
+                                onClick={() => handleOpenDuplicate(student)}
+                                className="inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold text-[10px] transition-colors border border-indigo-200/70 shadow-2xs"
+                                title="Duplicar cadastro deste aluno para ativar nova matrícula com outra modalidade"
+                              >
+                                <Copy className="w-3 h-3 text-indigo-700 shrink-0" />
+                                <span>Duplicar</span>
+                              </button>
+                            </div>
 
-                          <a
-                            href={`https://wa.me/55${student.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                              canViewFinancialInfo && isOverdue
-                                ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}.`
-                                : `Olá ${student.name.split(' ')[0]}! Tudo bem? Aqui é do Studio Ana Paula Rodrigues Pilates e Fisioterapia.`
-                            )}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className={`p-1.5 rounded-lg transition-colors ${
-                              canViewFinancialInfo && isOverdue
-                                ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                                : 'bg-teal-50 text-teal-700 hover:bg-teal-100'
-                            }`}
-                            title="Enviar WhatsApp"
-                          >
-                            <MessageSquare className="w-4 h-4" />
-                          </a>
-                        </div>
-                      </td>
+                            {/* Linha 2: Editar, Prontuário, Excluir e WhatsApp */}
+                            <div className="flex flex-wrap items-center justify-end gap-1">
+                              <button
+                                onClick={() => handleOpenEdit(student)}
+                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 font-medium text-[10px] transition-colors"
+                                title="Editar Dados, Fotos e Matrícula"
+                              >
+                                <Edit3 className="w-3 h-3 text-zinc-700 shrink-0" />
+                                <span>Editar</span>
+                              </button>
 
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                              <button
+                                onClick={() => onSelectStudentDetail(student)}
+                                className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-zinc-200 bg-white text-teal-800 hover:bg-teal-50 font-medium text-[10px] transition-colors"
+                                title="Ver Prontuário & Observações"
+                              >
+                                <FileText className="w-3 h-3 text-teal-700 shrink-0" />
+                                <span>Prontuário</span>
+                              </button>
+
+                              <a
+                                href={`https://wa.me/55${student.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
+                                  canViewFinancialInfo && isOverdue
+                                    ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}.`
+                                    : `Olá ${student.name.split(' ')[0]}! Tudo bem? Aqui é do Studio Ana Paula Rodrigues Pilates e Fisioterapia.`
+                                )}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className={`inline-flex items-center justify-center p-1 rounded-md border transition-colors ${
+                                  canViewFinancialInfo && isOverdue
+                                    ? 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
+                                }`}
+                                title="Enviar WhatsApp"
+                              >
+                                <MessageSquare className="w-3.5 h-3.5" />
+                              </a>
+
+                              <button
+                                onClick={() => onDeleteStudent(student.id)}
+                                className="inline-flex items-center justify-center p-1 rounded-md border border-zinc-200 bg-white text-rose-600 hover:bg-rose-50 hover:border-rose-200 transition-colors"
+                                title="Excluir cadastro permanentemente"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </td>
+
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -1542,7 +1768,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                           }}
                           className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:outline-none focus:ring-1 focus:ring-teal-600"
                         >
-                          {modalities.map((mod) => (
+                          {sortModalities(modalities, 'type_alpha').map((mod) => (
                             <option key={mod.id} value={mod.id}>
                               {mod.name}
                               {canViewFinancialInfo ? ` - R$ ${mod.price.toFixed(2)}` : ''}{' '}
@@ -2205,7 +2431,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                   onChange={(e) => setSelectedModalityId(e.target.value)}
                   className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900"
                 >
-                  {modalities.map(m => (
+                  {sortModalities(modalities, 'type_alpha').map(m => (
                     <option key={m.id} value={m.id}>
                       {m.name}
                       {canViewFinancialInfo ? ` - R$ ${m.price.toFixed(2)}` : ''}{' '}

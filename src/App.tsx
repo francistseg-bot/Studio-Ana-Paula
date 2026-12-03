@@ -1253,7 +1253,11 @@ export default function App() {
         </header>
 
         {/* View Content */}
-        <main className="p-4 sm:p-8 max-w-7xl w-full mx-auto flex-1">
+        <main
+          className={`p-4 ${
+            currentTab === 'cadastros-alunos' ? 'sm:p-6 max-w-[1560px]' : 'sm:p-8 max-w-7xl'
+          } w-full mx-auto flex-1`}
+        >
           {!canAccessTab(currentUser, currentTab) ? (
             <div className="bg-white rounded-2xl border border-zinc-200 p-8 text-center max-w-md mx-auto mt-10 shadow-2xs space-y-3">
               <h2 className="text-base font-bold text-zinc-900">
