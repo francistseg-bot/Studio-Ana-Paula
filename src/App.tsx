@@ -1662,6 +1662,7 @@ export default function App() {
                   expenses={expenses}
                   commissionClosings={commissionClosings}
                   commissionOverrides={commissionOverrides}
+                  companyData={companyData}
                   canViewRevenue={canViewRevenue}
                   canManageClosings={canManageClosings}
                   onUpdateCommissionOverrides={handleUpdateCommissionOverrides}

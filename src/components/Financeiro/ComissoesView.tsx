@@ -3,11 +3,11 @@ import {
   Calendar,
   CheckCircle2,
   DollarSign,
+  FileDown,
   FileSpreadsheet,
   FileText,
   GraduationCap,
   Lock,
-  Printer,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -18,6 +18,7 @@ import {
 import {
   AgendaClassSession,
   CommissionOverridesMap,
+  CompanyData,
   Expense,
   Instructor,
   MainNavigation,
@@ -27,6 +28,12 @@ import {
   StudentCommissionOverride,
 } from '../../types/studio';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
+import {
+  buildIndividualCommissionPdfPayload,
+  buildPdfPayloadFromClosing,
+  exportBatchIndividualCommissionsPdf,
+  exportIndividualCommissionPdf,
+} from '../../utils/commissionPdfReport';
 import {
   buildMonthlyCommissionClosingRecord,
   getCommissionExpenseId,
@@ -48,6 +55,7 @@ interface ComissoesViewProps {
   expenses: Expense[];
   commissionClosings: MonthlyCommissionClosing[];
   commissionOverrides: CommissionOverridesMap;
+  companyData?: Partial<CompanyData>;
   canViewRevenue?: boolean;
   canManageClosings?: boolean;
   onUpdateCommissionOverrides: (
@@ -68,6 +76,7 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
   expenses,
   commissionClosings,
   commissionOverrides,
+  companyData,
   canViewRevenue = true,
   canManageClosings = true,
   onUpdateCommissionOverrides,
@@ -267,16 +276,101 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
     }
   };
 
-  // Exportação CSV do compilado de recebíveis fechados do período
+  const selectedCompiledClosing = useMemo(
+    () =>
+      compiledInstructorFilter === 'todos'
+        ? null
+        : periodClosings.find((c) => c.instructorId === compiledInstructorFilter) || null,
+    [compiledInstructorFilter, periodClosings]
+  );
+
+  const getPayableStatusLabel = (
+    instructorId: string,
+    closingId?: string,
+    totalFinalCommission?: number
+  ): string | undefined => {
+    if (totalFinalCommission !== undefined && totalFinalCommission <= 0) {
+      return 'Sem valor a pagar';
+    }
+    const exp = expenses.find(
+      (e) =>
+        e.id === getCommissionExpenseId(instructorId, selectedMonth, selectedYear) ||
+        (closingId && e.commissionClosingId === closingId)
+    );
+    if (!exp) return closingId ? 'Pendente' : undefined;
+    const expEval = getEffectiveExpenseStatusForPeriod(exp, selectedMonth, selectedYear, currentDate);
+    return expEval.isPaid
+      ? `Pago (${expEval.paymentDate ? expEval.paymentDate.split('-').reverse().join('/') : 'Baixado'})`
+      : 'Integrado a Pagar (Pendente)';
+  };
+
+  const handleDownloadInstructorPdf = (row: (typeof instructorRows)[number]) => {
+    const payload = buildIndividualCommissionPdfPayload({
+      instructor: row.instructor,
+      month: selectedMonth,
+      year: selectedYear,
+      calc: row.calc,
+      payableStatusLabel: row.calc.isClosed
+        ? getPayableStatusLabel(row.instructor.id, row.calc.closingId, row.calc.totalFinalCommission)
+        : undefined,
+    });
+    exportIndividualCommissionPdf(payload, companyData);
+  };
+
+  const handleDownloadAllVisibleIndividualPdfs = () => {
+    if (filteredInstructorRows.length === 0) return;
+    const payloads = filteredInstructorRows.map((row) =>
+      buildIndividualCommissionPdfPayload({
+        instructor: row.instructor,
+        month: selectedMonth,
+        year: selectedYear,
+        calc: row.calc,
+        payableStatusLabel: row.calc.isClosed
+          ? getPayableStatusLabel(row.instructor.id, row.calc.closingId, row.calc.totalFinalCommission)
+          : undefined,
+      })
+    );
+    exportBatchIndividualCommissionsPdf(payloads, selectedMonth, selectedYear, companyData);
+  };
+
+  const handleDownloadClosingIndividualPdf = (closing: MonthlyCommissionClosing) => {
+    const payload = buildPdfPayloadFromClosing(
+      closing,
+      getPayableStatusLabel(closing.instructorId, closing.id, closing.totalFinalCommission)
+    );
+    exportIndividualCommissionPdf(payload, companyData);
+  };
+
+  const handleDownloadCompiledPdf = () => {
+    if (selectedCompiledClosing) {
+      handleDownloadClosingIndividualPdf(selectedCompiledClosing);
+      return;
+    }
+    if (periodClosings.length === 0) return;
+    const payloads = periodClosings.map((closing) =>
+      buildPdfPayloadFromClosing(
+        closing,
+        getPayableStatusLabel(closing.instructorId, closing.id, closing.totalFinalCommission)
+      )
+    );
+    exportBatchIndividualCommissionsPdf(payloads, selectedMonth, selectedYear, companyData);
+  };
+
+  // Exportação CSV do compilado de recebíveis fechados do período (respeitando filtro individual quando ativo)
   const handleExportCompiledCSV = () => {
+    const targetClosings = selectedCompiledClosing ? [selectedCompiledClosing] : periodClosings;
     const rows: string[][] = [
-      ['STUDIO ANA PAULA RODRIGUES - COMPILADO DE COMISSÕES & RECEBÍVEIS DOS PROFESSORES'],
+      [
+        selectedCompiledClosing
+          ? `STUDIO ANA PAULA RODRIGUES - RELATÓRIO INDIVIDUAL DE COMISSÃO (${selectedCompiledClosing.instructorName})`
+          : 'STUDIO ANA PAULA RODRIGUES - COMPILADO DE COMISSÕES & RECEBÍVEIS DOS PROFESSORES',
+      ],
       [`Competência: ${periodBounds.monthName} / ${selectedYear} (${periodBounds.rangeLabel})`],
       [`Data de Emissão: ${new Date().toLocaleDateString('pt-BR')}`],
       [''],
-      ['RESUMO POR PROFESSOR FECHADO'],
+      [selectedCompiledClosing ? 'RESUMO DO PROFESSOR' : 'RESUMO POR PROFESSOR FECHADO'],
       ['Professor', 'Conselho', '%', 'Matrículas (R$)', 'Avulsas (R$)', 'Reposições (R$)', 'Total Fechado (R$)', 'Contas a Pagar'],
-      ...periodClosings.map((c) => {
+      ...targetClosings.map((c) => {
         const exp = expenses.find(
           (e) =>
             e.id === getCommissionExpenseId(c.instructorId, selectedMonth, selectedYear) ||
@@ -313,7 +407,7 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
         item.date || '-',
         item.commissionAmount.toFixed(2),
       ]),
-      ['', '', '', '', 'TOTAL COMPILADO (R$)', totalCompiledReceivables.toFixed(2)],
+      ['', '', '', '', 'TOTAL DE COMISSÕES (R$)', totalCompiledReceivables.toFixed(2)],
     ];
 
     const csvContent =
@@ -321,9 +415,12 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
       rows.map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(';')).join('\n');
     const link = document.createElement('a');
     link.setAttribute('href', encodeURI(csvContent));
+    const fileSuffix = selectedCompiledClosing
+      ? selectedCompiledClosing.instructorName.replace(/\s+/g, '_')
+      : 'Compilado';
     link.setAttribute(
       'download',
-      `Comissoes_Compilado_${selectedMonth}_${selectedYear}.csv`
+      `Comissoes_${fileSuffix}_${selectedMonth}_${selectedYear}.csv`
     );
     document.body.appendChild(link);
     link.click();
@@ -532,6 +629,18 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                 {st === 'fechados' && `Fechados (${closedCount})`}
               </button>
             ))}
+
+            {filteredInstructorRows.length > 0 && (
+              <button
+                type="button"
+                onClick={handleDownloadAllVisibleIndividualPdfs}
+                title="Gera um PDF com páginas individuais separadas para cada professor exibido (sem misturar os professores)"
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <FileDown className="w-3.5 h-3.5 text-teal-400" />
+                <span>PDFs Individuais ({filteredInstructorRows.length})</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -660,6 +769,23 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
 
                           <button
                             type="button"
+                            onClick={() =>
+                              handleDownloadInstructorPdf({
+                                instructor,
+                                calc,
+                                linkedExpense,
+                                linkedExpenseStatus,
+                              })
+                            }
+                            title={`Baixar relatório individual em PDF apenas de ${instructor.name}`}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <FileDown className="w-3.5 h-3.5 text-teal-700" />
+                            <span>PDF Individual</span>
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => setClosingModalInstructorId(instructor.id)}
                             className={`px-3 py-1.5 rounded-lg text-xs font-semibold shadow-2xs inline-flex items-center gap-1.5 transition-colors ${
                               calc.isClosed
@@ -756,16 +882,25 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                 className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-colors"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
-                <span>Exportar Compilado CSV</span>
+                <span>{selectedCompiledClosing ? 'Exportar CSV Individual' : 'Exportar Compilado CSV'}</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => window.print()}
-                className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-colors"
+                onClick={handleDownloadCompiledPdf}
+                title={
+                  selectedCompiledClosing
+                    ? `Baixar relatório compilado em PDF apenas de ${selectedCompiledClosing.instructorName}`
+                    : 'Gerar PDF com relatórios individuais separados por página (um professor por seção, sem misturar)'
+                }
+                className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Imprimir / PDF</span>
+                <FileDown className="w-3.5 h-3.5 text-teal-400" />
+                <span>
+                  {selectedCompiledClosing
+                    ? `PDF Individual (${selectedCompiledClosing.instructorName.split(' ')[0]})`
+                    : 'PDFs Individuais (Separados)'}
+                </span>
               </button>
             </div>
           )}
@@ -819,7 +954,7 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="mt-2.5 pt-2 border-t border-zinc-200/70 flex items-center justify-between text-[10px]">
+                    <div className="mt-2.5 pt-2 border-t border-zinc-200/70 flex items-center justify-between gap-2 text-[10px]">
                       <span
                         className={`font-semibold px-2 py-0.5 rounded ${
                           closing.totalFinalCommission <= 0
@@ -836,22 +971,72 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                           : 'Integrado a Pagar (Pendente)'}
                       </span>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCompiledInstructorFilter(
-                            isSelected ? 'todos' : closing.instructorId
-                          )
-                        }
-                        className="font-semibold text-teal-800 hover:underline"
-                      >
-                        {isSelected ? 'Mostrar todos' : 'Filtrar recebíveis'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadClosingIndividualPdf(closing)}
+                          title={`Baixar PDF individual apenas de ${closing.instructorName}`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-900 hover:bg-zinc-800 text-white font-semibold transition-colors cursor-pointer"
+                        >
+                          <FileDown className="w-3 h-3 text-teal-400" />
+                          <span>PDF Individual</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCompiledInstructorFilter(
+                              isSelected ? 'todos' : closing.instructorId
+                            )
+                          }
+                          className="font-semibold text-teal-800 hover:underline"
+                        >
+                          {isSelected ? 'Mostrar todos' : 'Filtrar'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
               })}
             </div>
+
+            {selectedCompiledClosing && (
+              <div className="p-3.5 rounded-2xl bg-teal-50/80 border border-teal-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-teal-800">
+                    Compilado Individual Selecionado
+                  </div>
+                  <div className="text-sm font-extrabold text-zinc-900">
+                    {selectedCompiledClosing.instructorName}{' '}
+                    <span className="text-xs font-mono font-normal text-zinc-500">
+                      ({selectedCompiledClosing.instructorCouncil} · {selectedCompiledClosing.commissionPercentage}%)
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-zinc-600 mt-0.5">
+                    Matrículas: <strong className="font-mono">R$ {selectedCompiledClosing.totalMonthlyCommission.toFixed(2)}</strong>
+                    {' · '}Avulsas: <strong className="font-mono">R$ {selectedCompiledClosing.totalSingleClassesCommission.toFixed(2)}</strong>
+                    {' · '}Reposições: <strong className="font-mono">R$ {selectedCompiledClosing.totalReplacementCommission.toFixed(2)}</strong>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="text-right">
+                    <span className="text-[10px] font-bold uppercase text-teal-800 block">
+                      Total do Professor
+                    </span>
+                    <span className="text-lg font-extrabold font-mono text-teal-950">
+                      R$ {selectedCompiledClosing.totalFinalCommission.toFixed(2)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadClosingIndividualPdf(selectedCompiledClosing)}
+                    className="px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                  >
+                    <FileDown className="w-3.5 h-3.5 text-teal-400" />
+                    <span>Baixar PDF Individual</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Tabela Compilada de Todos os Recebíveis */}
             <div className="overflow-x-auto border border-zinc-200 rounded-2xl">
@@ -905,7 +1090,9 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                 <tfoot className="bg-zinc-950 text-white font-bold">
                   <tr>
                     <td colSpan={5} className="p-3.5 text-right text-xs uppercase tracking-wider text-zinc-300">
-                      Total Compilado de Recebíveis ({periodBounds.monthName}/{selectedYear}):
+                      {selectedCompiledClosing
+                        ? `Total de Comissões — ${selectedCompiledClosing.instructorName} (${periodBounds.monthName}/${selectedYear}):`
+                        : `Total Compilado de Recebíveis (${periodBounds.monthName}/${selectedYear}):`}
                     </td>
                     <td className="p-3.5 text-right font-mono text-base font-extrabold text-teal-400">
                       R$ {totalCompiledReceivables.toFixed(2)}
@@ -963,6 +1150,7 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
           preselectedInstructorId={closingModalInstructorId}
           initialMonth={selectedMonth}
           initialYear={selectedYear}
+          companyData={companyData}
         />
       )}
     </div>

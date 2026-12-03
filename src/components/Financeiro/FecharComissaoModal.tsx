@@ -4,7 +4,6 @@ import {
   CheckCircle2, 
   Calendar, 
   DollarSign, 
-  Printer, 
   FileSpreadsheet, 
   Lock, 
   Unlock, 
@@ -14,7 +13,8 @@ import {
   GraduationCap,
   ArrowRight,
   ShieldCheck,
-  FileText
+  FileText,
+  FileDown
 } from 'lucide-react';
 import { 
   Instructor, 
@@ -22,9 +22,14 @@ import {
   AgendaClassSession, 
   Modality, 
   MonthlyCommissionClosing,
-  CommissionOverridesMap
+  CommissionOverridesMap,
+  CompanyData
 } from '../../types/studio';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
+import {
+  buildIndividualCommissionPdfPayload,
+  exportIndividualCommissionPdf,
+} from '../../utils/commissionPdfReport';
 import {
   getMonthCalendarBounds,
   getSelectableYears,
@@ -45,6 +50,7 @@ interface FecharComissaoModalProps {
   preselectedInstructorId?: string;
   initialMonth?: number;
   initialYear?: number;
+  companyData?: Partial<CompanyData>;
 }
 
 export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
@@ -61,6 +67,7 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
   preselectedInstructorId,
   initialMonth,
   initialYear,
+  companyData,
 }) => {
   const currentDate = new Date();
   const [selectedMonth, setSelectedMonth] = useState<number>(initialMonth || currentDate.getMonth() + 1);
@@ -189,8 +196,14 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
     document.body.removeChild(link);
   };
 
-  const handlePrint = () => {
-    window.print();
+  const handleExportIndividualPdf = () => {
+    const payload = buildIndividualCommissionPdfPayload({
+      instructor: currentInstructor,
+      month: selectedMonth,
+      year: selectedYear,
+      calc: calculationData,
+    });
+    exportIndividualCommissionPdf(payload, companyData);
   };
 
   return (
@@ -461,7 +474,7 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
             </>
           ) : (
             /* RELATÓRIO INDIVIDUAL DO PROFESSOR (FORMATO IMPRESSÃO / AUDITORIA) */
-            <div className="bg-white border border-zinc-300 rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm print:border-none print:shadow-none print:p-0">
+            <div className="print-isolated-report bg-white border border-zinc-300 rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm print:border-none print:shadow-none print:p-0">
               
               {/* Header do Relatório com Branding */}
               <div className="flex items-center justify-between border-b-2 border-zinc-900 pb-4">
@@ -579,12 +592,12 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={handlePrint}
-              className="px-3 py-2 bg-zinc-100 hover:bg-zinc-200 text-zinc-700 rounded-xl font-semibold flex items-center gap-1.5 transition-colors"
-              title="Imprimir relatório em folha ou salvar PDF"
+              onClick={handleExportIndividualPdf}
+              className="px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl font-semibold flex items-center gap-1.5 shadow-2xs transition-colors"
+              title="Baixar relatório individual em PDF apenas deste professor"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>Imprimir Relatório (PDF)</span>
+              <FileDown className="w-3.5 h-3.5 text-teal-400" />
+              <span>Baixar PDF Individual</span>
             </button>
 
             <button
