@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { 
   Calendar as CalendarIcon, 
   ChevronLeft, 
@@ -19,7 +19,8 @@ import {
   Trash2,
   CalendarDays,
   CalendarRange,
-  Lock
+  Lock,
+  Palette
 } from 'lucide-react';
 import { 
   AgendaViewMode, 
@@ -52,6 +53,11 @@ import {
   filterStudentsForUser,
   resolveUserInstructor
 } from '../../utils/permissions';
+import {
+  buildAgendaLegendIndex,
+  LegendColorTheme,
+  resolveSlotLegendInfo,
+} from '../../utils/agendaModalityLegend';
 
 interface AgendaViewProps {
   sessions: AgendaClassSession[];
@@ -90,6 +96,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
 
   // Filter by instructor ('all' or specific instructorId) (Requested by Francis)
   const [instructorFilter, setInstructorFilter] = useState<string>('all');
+  // Filter by legend title key ('all' or `${billingType}::${normBaseTitle}`)
+  const [selectedLegendKey, setSelectedLegendKey] = useState<string>('all');
 
   // Modals state
   const [isAjusteHorariosOpen, setIsAjusteHorariosOpen] = useState(false);
@@ -99,6 +107,30 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   } | null>(null);
   const [addStudentSession, setAddStudentSession] = useState<AgendaClassSession | null>(null);
   const [absenceMenuSlotId, setAbsenceMenuSlotId] = useState<string | null>(null);
+
+  const studentById = useMemo(
+    () => new Map(students.map(s => [s.id, s])),
+    [students]
+  );
+
+  const legendIndex = useMemo(
+    () => buildAgendaLegendIndex(modalities),
+    [modalities]
+  );
+
+  const getSlotLegendInfo = (slot: ClassStudentSlot, session?: AgendaClassSession) =>
+    resolveSlotLegendInfo({
+      slot,
+      session,
+      studentById,
+      modalities,
+      legendIndex,
+    });
+
+  const slotMatchesLegendFilter = (slot: ClassStudentSlot, session?: AgendaClassSession) => {
+    if (selectedLegendKey === 'all') return true;
+    return getSlotLegendInfo(slot, session).legendKey === selectedLegendKey;
+  };
 
   // Time navigation helpers
   const handlePrev = () => {
@@ -517,6 +549,91 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
 
       </div>
 
+      {/* Legenda por Título e Separação por Blocos de Modalidades */}
+      {legendIndex.blocks.length > 0 && (
+        <div className="bg-white rounded-2xl border border-zinc-200 px-4 py-3 shadow-2xs space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Palette className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+              <span className="font-bold text-zinc-900 text-[11px] uppercase tracking-wider">
+                Legenda de Serviços na Agenda (Por Bloco e Título)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {selectedLegendKey !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedLegendKey('all')}
+                  className="px-2 py-0.5 rounded-md bg-zinc-900 text-white text-[10px] font-semibold hover:bg-zinc-700 transition-colors"
+                >
+                  Mostrar todos
+                </button>
+              )}
+              <span className="text-[10px] text-zinc-500">
+                Clique em um título para destacar na agenda
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
+            {legendIndex.blocks.map((block) => {
+              const blockHeaderClass =
+                block.type === 'mensalidade'
+                  ? 'text-teal-800 bg-teal-50/70 border-teal-200'
+                  : block.type === 'pacote'
+                  ? 'text-blue-800 bg-blue-50/70 border-blue-200'
+                  : block.type === 'aula_avulsa'
+                  ? 'text-amber-800 bg-amber-50/70 border-amber-200'
+                  : 'text-purple-800 bg-purple-50/70 border-purple-200';
+
+              return (
+                <div
+                  key={block.type}
+                  className="p-2.5 rounded-xl bg-zinc-50/70 border border-zinc-200/80 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wider ${blockHeaderClass}`}
+                    >
+                      {block.title}
+                    </span>
+                    <span className="text-[10px] text-zinc-400 font-medium">
+                      {block.entries.length} {block.entries.length === 1 ? 'serviço' : 'serviços'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {block.entries.map((entry) => {
+                      const isSelected = selectedLegendKey === entry.key;
+                      return (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          onClick={() =>
+                            setSelectedLegendKey(prev => (prev === entry.key ? 'all' : entry.key))
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] transition-all cursor-pointer ${
+                            isSelected
+                              ? `${entry.theme.legendActiveClass} font-bold shadow-2xs`
+                              : selectedLegendKey === 'all'
+                              ? `${entry.theme.badgeClass} hover:opacity-90 font-semibold`
+                              : 'bg-white border-zinc-200 text-zinc-400 hover:text-zinc-700'
+                          }`}
+                          title={`Filtrar por ${entry.baseTitle}`}
+                        >
+                          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${entry.theme.swatchBg}`} />
+                          <span className="text-left leading-tight">{entry.baseTitle}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Aviso quando usuário restrito não possui professor vinculado em 2.5 Professores */}
       {!allowMultipleAgendas && !ownInstructor && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 text-xs text-amber-900 flex items-start gap-3">
@@ -650,11 +767,15 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                 const isFaltaComAviso = slot.attendanceStatus === 'falta_com_aviso';
                                 const isFaltaSemAviso = slot.attendanceStatus === 'falta_sem_aviso';
                                 const isRemarcado = slot.attendanceStatus === 'remarcado';
+                                const legendInfo = getSlotLegendInfo(slot, session);
+                                const isDimmedByFilter = !slotMatchesLegendFilter(slot, session);
 
                                 return (
                                   <div
                                     key={slot.id}
-                                    className={`p-3 rounded-xl border flex flex-col justify-between transition-all ${
+                                    className={`p-3 rounded-xl border ${legendInfo.theme.borderLeft} flex flex-col justify-between transition-all ${
+                                      isDimmedByFilter ? 'opacity-35' : ''
+                                    } ${
                                       isPresente
                                         ? 'bg-emerald-50/70 border-emerald-300'
                                         : isFaltaComAviso
@@ -667,8 +788,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                     }`}
                                   >
                                     <div>
-                                      {/* Top Row: Apparatus label + Student Name */}
-                                      <div className="flex items-start justify-between gap-1 mb-1">
+                                      {/* Top Row: Apparatus label + remove */}
+                                      <div className="flex items-start justify-between gap-1 mb-1.5">
                                         <span className="text-[9px] font-bold uppercase tracking-wider text-zinc-400">
                                           Aparelho {slotIdx + 1}
                                         </span>
@@ -682,9 +803,24 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                         </button>
                                       </div>
 
-                                      <h4 className="font-bold text-zinc-900 text-xs truncate" title={slot.studentName}>
-                                        {slot.studentName}
-                                      </h4>
+                                      {/* Student Name + Título resumido da Modalidade (sem 1x/2x) */}
+                                      <div className={`px-2 py-1.5 rounded-lg border ${legendInfo.theme.nameBannerClass} mb-1.5`}>
+                                        <div className="flex items-center gap-1.5">
+                                          <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${legendInfo.theme.swatchBg}`} />
+                                          <h4
+                                            className={`font-bold text-xs truncate ${legendInfo.theme.nameTextClass}`}
+                                            title={`${slot.studentName} · ${legendInfo.fullModalityName}`}
+                                          >
+                                            {slot.studentName}
+                                          </h4>
+                                        </div>
+                                        <span
+                                          className={`mt-1 inline-flex items-center px-1.5 py-0.2 rounded border text-[9.5px] font-bold max-w-full truncate bg-white/85 ${legendInfo.theme.badgeClass}`}
+                                          title={legendInfo.fullModalityName}
+                                        >
+                                          <span className="truncate">{legendInfo.baseTitle}</span>
+                                        </span>
+                                      </div>
 
                                       <span className="text-[10px] text-zinc-500 font-mono block">
                                         {slot.studentPhone}
@@ -917,18 +1053,34 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                 </span>
                               </div>
 
-                              {/* Student name chips */}
-                              <div className="space-y-0.5">
-                                {sess.students.map(slot => (
-                                  <div key={slot.id} className="text-[10px] text-zinc-600 truncate flex items-center gap-1">
-                                    <span className={`w-1.5 h-1.5 rounded-full ${
-                                      slot.attendanceStatus === 'presente' ? 'bg-emerald-500' :
-                                      slot.attendanceStatus === 'falta_com_aviso' ? 'bg-amber-500' :
-                                      slot.attendanceStatus === 'falta_sem_aviso' ? 'bg-rose-500' : 'bg-zinc-300'
-                                    }`} />
-                                    <span className="truncate">{slot.studentName.split(' ')[0]}</span>
-                                  </div>
-                                ))}
+                              {/* Student name chips com cor por título */}
+                              <div className="space-y-1">
+                                {sess.students.map(slot => {
+                                  const legendInfo = getSlotLegendInfo(slot, sess);
+                                  const isDimmed = !slotMatchesLegendFilter(slot, sess);
+                                  return (
+                                    <div
+                                      key={slot.id}
+                                      title={`${slot.studentName} · ${legendInfo.baseTitle}`}
+                                      className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold truncate flex items-center justify-between gap-1 ${legendInfo.theme.weekChipClass} ${
+                                        isDimmed ? 'opacity-30' : ''
+                                      }`}
+                                    >
+                                      <div className="flex items-center gap-1 min-w-0">
+                                        <span className={`w-2 h-2 rounded-full shrink-0 ${legendInfo.theme.swatchBg}`} />
+                                        <span className="truncate">{slot.studentName.split(' ')[0]}</span>
+                                      </div>
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                          slot.attendanceStatus === 'presente' ? 'bg-emerald-500' :
+                                          slot.attendanceStatus === 'falta_com_aviso' ? 'bg-amber-500' :
+                                          slot.attendanceStatus === 'falta_sem_aviso' ? 'bg-rose-500' : 'bg-zinc-300'
+                                        }`}
+                                        title={`Status: ${slot.attendanceStatus}`}
+                                      />
+                                    </div>
+                                  );
+                                })}
                               </div>
                             </div>
                           ))
@@ -1022,6 +1174,41 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                   </div>
 
                   <div className="space-y-1 my-1">
+                    {(() => {
+                      const counts = new Map<string, { theme: LegendColorTheme; baseTitle: string; count: number }>();
+                      daySessions.forEach(s => {
+                        s.students.forEach(sl => {
+                          if (!slotMatchesLegendFilter(sl, s)) return;
+                          const info = getSlotLegendInfo(sl, s);
+                          const existing = counts.get(info.legendKey);
+                          if (existing) {
+                            existing.count += 1;
+                          } else {
+                            counts.set(info.legendKey, {
+                              theme: info.theme,
+                              baseTitle: info.baseTitle,
+                              count: 1,
+                            });
+                          }
+                        });
+                      });
+                      const entries = Array.from(counts.entries());
+                      if (entries.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {entries.map(([key, item]) => (
+                            <span
+                              key={key}
+                              title={`${item.baseTitle}: ${item.count} aluno(s)`}
+                              className={`inline-flex items-center gap-0.5 px-1 py-0.2 rounded border text-[9px] font-bold ${item.theme.badgeClass}`}
+                            >
+                              <span className={`w-1.5 h-1.5 rounded-full ${item.theme.swatchBg}`} />
+                              <span>{item.count}</span>
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })()}
                     {presencas > 0 && (
                       <div className="text-[10px] font-medium text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded flex items-center gap-1">
                         <CheckCircle2 className="w-3 h-3 text-emerald-600" />
