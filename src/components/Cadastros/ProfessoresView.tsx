@@ -16,6 +16,7 @@ import {
 import { Instructor, Student, AgendaClassSession, Modality, MonthlyCommissionClosing, CommissionOverridesMap } from '../../types/studio';
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
 import { getInstructorShareForEnrollment } from '../../utils/enrollmentSchedule';
+import { getStudentEnrollments } from '../../utils/studentEnrollments';
 
 interface ProfessoresViewProps {
   instructors: Instructor[];
@@ -153,7 +154,11 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
           const currentYear = now.getFullYear();
 
           const assignedStudents = students.filter(
-            s => s.status === 'ativo' && s.enrollment && getInstructorShareForEnrollment(s.enrollment, inst).share > 0
+            s =>
+              s.status === 'ativo' &&
+              getStudentEnrollments(s).some(
+                enr => getInstructorShareForEnrollment(enr, inst).share > 0
+              )
           );
 
           const commissionData = calculateInstructorCommission({
@@ -319,37 +324,58 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
                         Nenhum aluno com matrícula vinculada ainda
                       </span>
                     ) : (
-                      assignedStudents.map(s => {
-                        const shareInfo = getInstructorShareForEnrollment(s.enrollment, inst);
-                        const isShared = shareInfo.share > 0 && shareInfo.share < 0.999;
-                        const slotsTag = shareInfo.slots.map(sl => `${sl.day.slice(0, 3)} ${sl.time}`).join(', ');
-                        const rowOverride = commissionData.rows.find(
-                          r => r.type === 'mensalidade' && r.studentId === s.id
-                        );
-                        const commVal = rowOverride
-                          ? rowOverride.commissionAmount
-                          : ((s.enrollment?.monthlyFee || 0) * shareInfo.share * inst.commissionPercentage) / 100;
-                        return (
-                          <div key={s.id} className="text-[11px] text-zinc-700 flex justify-between items-center gap-2 bg-zinc-50 p-1.5 rounded">
-                            <div className="min-w-0">
-                              <span className="font-medium truncate block">{s.name}</span>
-                              {isShared && (
-                                <span className="text-[10px] text-teal-700 font-medium block truncate">
-                                  Rateio {shareInfo.slotCount}/{shareInfo.totalSlots} aulas{slotsTag ? ` · ${slotsTag}` : ''}
+                      assignedStudents.flatMap(s => {
+                        const matchingEnrollments = getStudentEnrollments(s)
+                          .map((enr, idx) => ({
+                            enr,
+                            enrId: enr.id || `${s.id}__enr_${idx}`,
+                            shareInfo: getInstructorShareForEnrollment(enr, inst),
+                          }))
+                          .filter(item => item.shareInfo.share > 0);
+
+                        return matchingEnrollments.map(({ enr, enrId, shareInfo }) => {
+                          const isShared = shareInfo.share > 0 && shareInfo.share < 0.999;
+                          const slotsTag = shareInfo.slots.map(sl => `${sl.day.slice(0, 3)} ${sl.time}`).join(', ');
+                          const rowOverride =
+                            commissionData.rows.find(
+                              r => r.itemKey === `mensalidade__${s.id}__${enrId}`
+                            ) ||
+                            commissionData.rows.find(
+                              r =>
+                                r.type === 'mensalidade' &&
+                                r.studentId === s.id &&
+                                r.modalityName === enr.modalityName
+                            );
+                          const commVal = rowOverride
+                            ? rowOverride.commissionAmount
+                            : ((enr.monthlyFee || 0) * shareInfo.share * inst.commissionPercentage) / 100;
+                          return (
+                            <div key={`${s.id}::${enrId}`} className="text-[11px] text-zinc-700 flex justify-between items-center gap-2 bg-zinc-50 p-1.5 rounded">
+                              <div className="min-w-0">
+                                <span className="font-medium truncate block">
+                                  {s.name}
+                                  {matchingEnrollments.length > 1 || getStudentEnrollments(s).length > 1
+                                    ? ` · ${enr.modalityName}`
+                                    : ''}
+                                </span>
+                                {isShared && (
+                                  <span className="text-[10px] text-teal-700 font-medium block truncate">
+                                    Rateio {shareInfo.slotCount}/{shareInfo.totalSlots} aulas{slotsTag ? ` · ${slotsTag}` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              {canViewRevenue ? (
+                                <span className="font-mono text-teal-800 font-bold shrink-0">
+                                  R$ {commVal.toFixed(2)} comissão
+                                </span>
+                              ) : (
+                                <span className="text-[10px] text-zinc-500 truncate">
+                                  {enr.modalityName || 'Matriculado'}
                                 </span>
                               )}
                             </div>
-                            {canViewRevenue ? (
-                              <span className="font-mono text-teal-800 font-bold shrink-0">
-                                R$ {commVal.toFixed(2)} comissão
-                              </span>
-                            ) : (
-                              <span className="text-[10px] text-zinc-500 truncate">
-                                {s.enrollment?.modalityName || 'Matriculado'}
-                              </span>
-                            )}
-                          </div>
-                        );
+                          );
+                        });
                       })
                     )}
                   </div>

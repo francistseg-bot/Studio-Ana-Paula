@@ -24,7 +24,8 @@ import {
   Trash2,
   Clock,
   Percent,
-  Copy
+  Plus,
+  Layers
 } from 'lucide-react';
 import { Student, Modality, Instructor, Enrollment, EnrollmentScheduleSlot, CompanyData, StudioOperatingConfig } from '../../types/studio';
 import { ContratoModal } from '../Modals/ContratoModal';
@@ -51,6 +52,13 @@ import {
   hasEnrollmentRecurringDiscount,
   roundCurrency,
 } from '../../utils/enrollmentPricing';
+import {
+  formatStudentModalitiesSummary,
+  getEarliestEnrollmentStartDate,
+  getStudentEffectiveBillingStatus,
+  getStudentEnrollments,
+  withSyncedEnrollments,
+} from '../../utils/studentEnrollments';
 import { calculateStudioTenure } from '../../utils/studentTenure';
 import { sortModalities } from '../../utils/modalitySort';
 
@@ -58,6 +66,28 @@ const WEEKDAY_ORDER = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábad
 
 function sortWeekDays(days: string[]): string[] {
   return [...days].sort((a, b) => WEEKDAY_ORDER.indexOf(a) - WEEKDAY_ORDER.indexOf(b));
+}
+
+interface EnrollmentDraft {
+  id?: string;
+  modalityId: string;
+  daysPerWeek: number;
+  selectedDays: string[];
+  scheduleTime: string;
+  instructorId: string;
+  scheduleSlots: EnrollmentScheduleSlot[];
+  dueDayInput: string;
+  startDate: string;
+  paymentStatus: 'em_dia' | 'pendente' | 'atrasado';
+  hasRecurringDiscount: boolean;
+  recurringDiscountPercent: string;
+  recurringDiscountReason: string;
+  customMonthlyFee?: number;
+  monthlyPayments?: Enrollment['monthlyPayments'];
+  effectivePaidAmount?: number;
+  paymentDate?: string;
+  discountAmount?: number;
+  paymentMethod?: Enrollment['paymentMethod'];
 }
 
 interface AlunosViewProps {
@@ -106,10 +136,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   const activeScrollLockRef = useRef<'top' | 'bottom' | null>(null);
   const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
 
-  // Modal: Novo Aluno + Matrícula na mesma tela
+  // Modal: Novo Aluno + Múltiplas Matrículas na mesma tela
   const [isAddStudentOpen, setIsAddStudentOpen] = useState(false);
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
-  const [duplicatingFromStudent, setDuplicatingFromStudent] = useState<Student | null>(null);
 
   // Modal: Emissão de Contrato
   const [studentToContract, setStudentToContract] = useState<Student | null>(null);
@@ -129,47 +158,6 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   const [status, setStatus] = useState<'ativo' | 'inativo'>('ativo');
   const [consentImageUse, setConsentImageUse] = useState(true);
   const [consentMedicalCertificate, setConsentMedicalCertificate] = useState(true);
-
-  // Form Fields - Matrícula
-  const [includeEnrollment, setIncludeEnrollment] = useState(true);
-  const [selectedModalityId, setSelectedModalityId] = useState(modalities[0]?.id || '');
-  const [daysPerWeek, setDaysPerWeek] = useState(2);
-  const [selectedDays, setSelectedDays] = useState<string[]>(['Terça', 'Quinta']);
-  const [scheduleTime, setScheduleTime] = useState('08:00');
-  const [instructorId, setInstructorId] = useState(instructors[0]?.id || '');
-  const [scheduleSlots, setScheduleSlots] = useState<EnrollmentScheduleSlot[]>(() =>
-    ['Terça', 'Quinta'].map((day) => ({
-      day,
-      time: '08:00',
-      instructorId: instructors[0]?.id || '',
-      instructorName: instructors[0]?.name || 'A definir',
-    }))
-  );
-  const [dueDayInput, setDueDayInput] = useState<string>('10');
-  const [startDate, setStartDate] = useState<string>(() => toLocalIsoDate(new Date()));
-  const [paymentStatus, setPaymentStatus] = useState<'em_dia' | 'pendente' | 'atrasado'>('pendente');
-  const [hasRecurringDiscount, setHasRecurringDiscount] = useState(false);
-  const [recurringDiscountPercent, setRecurringDiscountPercent] = useState<string>('5');
-  const [recurringDiscountReason, setRecurringDiscountReason] = useState<string>('Indicação / Matrícula em Família');
-
-  // Modal para inclusão rápida de matrícula em aluno já existente
-  const [matriculaModalStudent, setMatriculaModalStudent] = useState<Student | null>(null);
-
-  // Horários disponíveis sincronizados com 3. Agenda (operatingConfig)
-  const effectiveInstructorSchedule = getEffectiveScheduleForInstructor(
-    operatingConfig,
-    instructorId || instructors[0]?.id
-  );
-  const scheduleInfo = getAvailableSlotsForEnrollment(
-    operatingConfig,
-    instructorId || instructors[0]?.id,
-    selectedDays
-  );
-
-  const sundayEnabled = effectiveInstructorSchedule.find(d => d.dayOfWeek === 0)?.enabled;
-  const availableWeekDays = sundayEnabled
-    ? ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
-    : ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
   const buildSlotForDay = (
     day: string,
@@ -192,97 +180,272 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     };
   };
 
-  // Mantém o horário padrão compatível com as janelas configuradas em 3. Agenda
-  useEffect(() => {
-    if (scheduleInfo.slots.length > 0 && !scheduleInfo.slots.includes(scheduleTime)) {
-      const isEditingLegacySlot = editingStudent?.enrollment?.scheduleTime === scheduleTime;
-      if (!isEditingLegacySlot) {
-        setScheduleTime(scheduleInfo.slots[0]);
-      }
-    }
-  }, [instructorId, selectedDays, operatingConfig, scheduleInfo.slots.join(',')]);
+  const createDefaultDraft = (existingEnrollments: Enrollment[] = []): EnrollmentDraft => {
+    const activeMods = modalities.filter(m => m.active);
+    const modPool = activeMods.length > 0 ? activeMods : modalities;
+    const usedModIds = new Set(existingEnrollments.map(e => e.modalityId));
+    const chosenMod = modPool.find(m => !usedModIds.has(m.id)) || modPool[0];
+    const targetDaysCount =
+      chosenMod && chosenMod.daysPerWeek > 0 ? chosenMod.daysPerWeek : 2;
 
-  const getParsedDueDay = () => {
-    const parsed = parseInt(dueDayInput, 10);
+    const baseInstId =
+      instructors.find(i => i.status === 'Ativo')?.id || instructors[0]?.id || '';
+    const baseInstSchedule = getEffectiveScheduleForInstructor(operatingConfig, baseInstId);
+    const sundayIsEnabled = baseInstSchedule.find(d => d.dayOfWeek === 0)?.enabled;
+    const allOpenDays = (
+      sundayIsEnabled
+        ? ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
+        : ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado']
+    ).filter((day) => {
+      const dayNum = DAY_NAME_TO_NUMBER[day];
+      const cfg = baseInstSchedule.find(d => d.dayOfWeek === dayNum);
+      return cfg?.enabled ?? true;
+    });
+    const candidateDaysPool = allOpenDays.length > 0 ? allOpenDays : ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta'];
+    const occupiedDays = new Set(existingEnrollments.flatMap(e => e.scheduleDays || []));
+    const nonConflictingDays = candidateDaysPool.filter(d => !occupiedDays.has(d));
+    const chosenDays = sortWeekDays(
+      (nonConflictingDays.length >= targetDaysCount
+        ? nonConflictingDays
+        : existingEnrollments.length === 0
+        ? ['Terça', 'Quinta']
+        : candidateDaysPool
+      ).slice(0, targetDaysCount)
+    );
+
+    const scheduleInfoForDraft = getAvailableSlotsForEnrollment(
+      operatingConfig,
+      baseInstId,
+      chosenDays
+    );
+    const defaultTime = scheduleInfoForDraft.slots[0] || '08:00';
+
+    return {
+      id: `enr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      modalityId: chosenMod?.id || '',
+      daysPerWeek: targetDaysCount,
+      selectedDays: chosenDays,
+      scheduleTime: defaultTime,
+      instructorId: baseInstId,
+      scheduleSlots: chosenDays.map(day => buildSlotForDay(day, baseInstId, defaultTime)),
+      dueDayInput: (existingEnrollments[0]?.dueDay || 10).toString(),
+      startDate: toLocalIsoDate(new Date()),
+      paymentStatus: 'pendente',
+      hasRecurringDiscount: false,
+      recurringDiscountPercent: '5',
+      recurringDiscountReason: 'Indicação / Matrícula em Família',
+    };
+  };
+
+  const enrollmentToDraft = (enr: Enrollment, studentCreatedAt?: string): EnrollmentDraft => {
+    const billing = getEffectiveBillingStatus(enr, studentCreatedAt);
+    const existingSlots = getEnrollmentSlots(enr);
+    const sortedSlots = [...existingSlots].sort(
+      (a, b) => WEEKDAY_ORDER.indexOf(a.day) - WEEKDAY_ORDER.indexOf(b.day)
+    );
+    const hasDisc = Boolean(
+      enr.hasRecurringDiscount && (enr.recurringDiscountPercent ?? 0) > 0
+    );
+    return {
+      id: enr.id,
+      modalityId: enr.modalityId,
+      daysPerWeek: enr.daysPerWeek,
+      selectedDays: sortedSlots.map(s => s.day),
+      scheduleTime: sortedSlots[0]?.time || enr.scheduleTime,
+      instructorId: sortedSlots[0]?.instructorId || enr.instructorId,
+      scheduleSlots: sortedSlots,
+      dueDayInput: (enr.dueDay || 10).toString(),
+      startDate: enr.startDate || studentCreatedAt || toLocalIsoDate(new Date()),
+      paymentStatus:
+        billing.status === 'pago'
+          ? 'em_dia'
+          : billing.status === 'a_vencer'
+          ? 'pendente'
+          : 'atrasado',
+      hasRecurringDiscount: hasDisc,
+      recurringDiscountPercent: hasDisc ? String(enr.recurringDiscountPercent) : '5',
+      recurringDiscountReason:
+        enr.recurringDiscountReason || 'Indicação / Matrícula em Família',
+      customMonthlyFee: enr.monthlyFee,
+      monthlyPayments: enr.monthlyPayments,
+      effectivePaidAmount: enr.effectivePaidAmount,
+      paymentDate: enr.paymentDate,
+      discountAmount: enr.discountAmount,
+      paymentMethod: enr.paymentMethod,
+    };
+  };
+
+  // Form Fields - Múltiplas Matrículas (Modal Completo + Modal Rápido "+ Matrícula")
+  const [includeEnrollment, setIncludeEnrollment] = useState(true);
+  const [enrollmentDrafts, setEnrollmentDrafts] = useState<EnrollmentDraft[]>(() => [
+    createDefaultDraft(),
+  ]);
+  const [activeDraftIndex, setActiveDraftIndex] = useState(0);
+
+  // Modal para inclusão rápida de nova matrícula no mesmo aluno existente
+  const [matriculaModalStudent, setMatriculaModalStudent] = useState<Student | null>(null);
+  const [quickDraft, setQuickDraft] = useState<EnrollmentDraft>(() => createDefaultDraft());
+
+  const safeActiveIndex = Math.min(activeDraftIndex, Math.max(0, enrollmentDrafts.length - 1));
+  const activeDraft: EnrollmentDraft =
+    enrollmentDrafts[safeActiveIndex] || enrollmentDrafts[0] || createDefaultDraft();
+
+  const updateActiveDraft = (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => {
+    setEnrollmentDrafts((prev) => {
+      if (prev.length === 0) return [updater(createDefaultDraft())];
+      const targetIdx = Math.min(activeDraftIndex, prev.length - 1);
+      return prev.map((draft, idx) => (idx === targetIdx ? updater(draft) : draft));
+    });
+  };
+
+  const getDraftComputedSchedule = (draft: EnrollmentDraft) => {
+    const instId = draft.instructorId || instructors[0]?.id || '';
+    const effectiveSchedule = getEffectiveScheduleForInstructor(operatingConfig, instId);
+    const info = getAvailableSlotsForEnrollment(operatingConfig, instId, draft.selectedDays);
+    const sundayOpen = effectiveSchedule.find(d => d.dayOfWeek === 0)?.enabled;
+    const weekDaysList = sundayOpen
+      ? ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo']
+      : ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+    return { effectiveSchedule, info, weekDaysList };
+  };
+
+  const parseDraftDueDay = (raw: string) => {
+    const parsed = parseInt(raw, 10);
     if (isNaN(parsed)) return 10;
     return Math.min(31, Math.max(1, parsed));
   };
 
-  const toggleDay = (day: string) => {
-    if (selectedDays.includes(day)) {
-      const nextDays = selectedDays.filter(d => d !== day);
-      setSelectedDays(nextDays);
-      setScheduleSlots(prev => prev.filter(s => s.day !== day));
-    } else {
-      const nextDays = sortWeekDays([...selectedDays, day]);
-      setSelectedDays(nextDays);
-      const newSlot = buildSlotForDay(day, instructorId || instructors[0]?.id || '', scheduleTime);
-      setScheduleSlots(prev =>
-        [...prev.filter(s => s.day !== day), newSlot].sort(
-          (a, b) => WEEKDAY_ORDER.indexOf(a.day) - WEEKDAY_ORDER.indexOf(b.day)
-        )
-      );
+  const getDraftMonthlyFee = (draft: EnrollmentDraft) => {
+    const chosenMod = modalities.find(m => m.id === draft.modalityId);
+    if (draft.customMonthlyFee !== undefined && draft.customMonthlyFee > 0) {
+      return draft.customMonthlyFee;
     }
+    return chosenMod?.price || 380.0;
   };
 
-  const handleDefaultInstructorChange = (newInstId: string) => {
-    const prevInstId = instructorId;
-    setInstructorId(newInstId);
-    const newInst = instructors.find(i => i.id === newInstId) || instructors[0];
-    if (!newInst) return;
-    setScheduleSlots(prev => {
-      const allMatchedPrev = prev.every(s => !s.instructorId || s.instructorId === prevInstId);
-      if (!allMatchedPrev) return prev;
-      return prev.map(slot => {
-        const dayNum = DAY_NAME_TO_NUMBER[slot.day];
-        const instSched = getEffectiveScheduleForInstructor(operatingConfig, newInst.id);
-        const dayAvailable = dayNum !== undefined ? getSlotsForDay(instSched, dayNum) : [];
-        const nextTime =
-          dayAvailable.length === 0 || dayAvailable.includes(slot.time)
-            ? slot.time
-            : dayAvailable[0];
+  const toggleDraftDay = (
+    draft: EnrollmentDraft,
+    setDraftFn: (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => void,
+    day: string
+  ) => {
+    setDraftFn((prev) => {
+      if (prev.selectedDays.includes(day)) {
         return {
-          ...slot,
-          time: nextTime,
-          instructorId: newInst.id,
-          instructorName: newInst.name,
+          ...prev,
+          selectedDays: prev.selectedDays.filter(d => d !== day),
+          scheduleSlots: prev.scheduleSlots.filter(s => s.day !== day),
         };
-      });
+      }
+      const nextDays = sortWeekDays([...prev.selectedDays, day]);
+      const newSlot = buildSlotForDay(
+        day,
+        prev.instructorId || instructors[0]?.id || '',
+        prev.scheduleTime
+      );
+      return {
+        ...prev,
+        selectedDays: nextDays,
+        scheduleSlots: [...prev.scheduleSlots.filter(s => s.day !== day), newSlot].sort(
+          (a, b) => WEEKDAY_ORDER.indexOf(a.day) - WEEKDAY_ORDER.indexOf(b.day)
+        ),
+      };
     });
   };
 
-  const handleDefaultTimeChange = (newTime: string) => {
-    const prevTime = scheduleTime;
-    setScheduleTime(newTime);
-    setScheduleSlots(prev => {
-      const allMatchedPrev = prev.every(s => !s.time || s.time === prevTime);
-      if (!allMatchedPrev) return prev;
-      return prev.map(slot => ({ ...slot, time: newTime }));
+  const changeDraftDefaultInstructor = (
+    setDraftFn: (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => void,
+    newInstId: string
+  ) => {
+    const newInst = instructors.find(i => i.id === newInstId) || instructors[0];
+    setDraftFn((prev) => {
+      const prevInstId = prev.instructorId;
+      if (!newInst) return { ...prev, instructorId: newInstId };
+      const allMatchedPrev = prev.scheduleSlots.every(
+        s => !s.instructorId || s.instructorId === prevInstId
+      );
+      const nextSlots = allMatchedPrev
+        ? prev.scheduleSlots.map((slot) => {
+            const dayNum = DAY_NAME_TO_NUMBER[slot.day];
+            const instSched = getEffectiveScheduleForInstructor(operatingConfig, newInst.id);
+            const dayAvailable = dayNum !== undefined ? getSlotsForDay(instSched, dayNum) : [];
+            const nextTime =
+              dayAvailable.length === 0 || dayAvailable.includes(slot.time)
+                ? slot.time
+                : dayAvailable[0];
+            return {
+              ...slot,
+              time: nextTime,
+              instructorId: newInst.id,
+              instructorName: newInst.name,
+            };
+          })
+        : prev.scheduleSlots;
+      return {
+        ...prev,
+        instructorId: newInstId,
+        scheduleSlots: nextSlots,
+      };
     });
   };
 
-  const handleApplyDefaultToAllDays = () => {
-    const targetInstId = instructorId || instructors[0]?.id || '';
-    setScheduleSlots(prev =>
-      prev.map(slot => buildSlotForDay(slot.day, targetInstId, scheduleTime))
-    );
+  const changeDraftDefaultTime = (
+    setDraftFn: (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => void,
+    newTime: string
+  ) => {
+    setDraftFn((prev) => {
+      const prevTime = prev.scheduleTime;
+      const allMatchedPrev = prev.scheduleSlots.every(s => !s.time || s.time === prevTime);
+      return {
+        ...prev,
+        scheduleTime: newTime,
+        scheduleSlots: allMatchedPrev
+          ? prev.scheduleSlots.map(slot => ({ ...slot, time: newTime }))
+          : prev.scheduleSlots,
+      };
+    });
   };
 
-  const handleSlotTimeChange = (day: string, newTime: string) => {
-    setScheduleSlots(prev =>
-      prev.map(slot => (slot.day === day ? { ...slot, time: newTime } : slot))
-    );
+  const applyDraftDefaultToAllDays = (
+    setDraftFn: (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => void
+  ) => {
+    setDraftFn((prev) => {
+      const targetInstId = prev.instructorId || instructors[0]?.id || '';
+      return {
+        ...prev,
+        scheduleSlots: prev.scheduleSlots.map(slot =>
+          buildSlotForDay(slot.day, targetInstId, prev.scheduleTime)
+        ),
+      };
+    });
   };
 
-  const handleSlotInstructorChange = (day: string, newInstId: string) => {
+  const changeDraftSlotTime = (
+    setDraftFn: (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => void,
+    day: string,
+    newTime: string
+  ) => {
+    setDraftFn((prev) => ({
+      ...prev,
+      scheduleSlots: prev.scheduleSlots.map(slot =>
+        slot.day === day ? { ...slot, time: newTime } : slot
+      ),
+    }));
+  };
+
+  const changeDraftSlotInstructor = (
+    setDraftFn: (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => void,
+    day: string,
+    newInstId: string
+  ) => {
     const chosenInst = instructors.find(i => i.id === newInstId);
     if (!chosenInst) return;
     const dayNum = DAY_NAME_TO_NUMBER[day];
     const instSched = getEffectiveScheduleForInstructor(operatingConfig, chosenInst.id);
     const dayAvailable = dayNum !== undefined ? getSlotsForDay(instSched, dayNum) : [];
 
-    setScheduleSlots(prev =>
-      prev.map(slot => {
+    setDraftFn((prev) => ({
+      ...prev,
+      scheduleSlots: prev.scheduleSlots.map((slot) => {
         if (slot.day !== day) return slot;
         const nextTime =
           dayAvailable.length === 0 || dayAvailable.includes(slot.time)
@@ -294,8 +457,116 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
           instructorId: chosenInst.id,
           instructorName: chosenInst.name,
         };
-      })
+      }),
+    }));
+  };
+
+  const draftToEnrollment = (draft: EnrollmentDraft, existingEnr?: Enrollment): Enrollment => {
+    const chosenMod = modalities.find(m => m.id === draft.modalityId);
+    const chosenInst = instructors.find(i => i.id === draft.instructorId) || instructors[0];
+    const parsedDueDay = parseDraftDueDay(draft.dueDayInput);
+    const effectiveStart = draft.startDate || toLocalIsoDate(new Date());
+    const todayIso = toLocalIsoDate(new Date());
+    const dueDateIso = getCycleDueDateIso(parsedDueDay, effectiveStart);
+
+    const normalizedSlots: EnrollmentScheduleSlot[] = (draft.scheduleSlots.length > 0
+      ? draft.scheduleSlots
+      : (draft.selectedDays.length > 0 ? draft.selectedDays : ['Segunda', 'Quarta']).map(day =>
+          buildSlotForDay(day, chosenInst?.id || '', draft.scheduleTime)
+        )
+    ).map((sl) => {
+      const matchedInst = instructors.find(i => i.id === sl.instructorId);
+      return {
+        day: sl.day,
+        time: sl.time || draft.scheduleTime || '08:00',
+        instructorId: matchedInst?.id || sl.instructorId || chosenInst?.id || '',
+        instructorName: matchedInst?.name || sl.instructorName || chosenInst?.name || 'A definir',
+      };
+    });
+    const primarySlot = normalizedSlots[0];
+    const combinedInstructorName = formatEnrollmentInstructorsSummary({
+      scheduleSlots: normalizedSlots,
+    } as Enrollment);
+
+    const normalizedStatus: 'em_dia' | 'pendente' | 'atrasado' =
+      draft.paymentStatus === 'em_dia'
+        ? 'em_dia'
+        : todayIso > dueDateIso
+        ? 'atrasado'
+        : 'pendente';
+
+    const monthlyFeeVal = getDraftMonthlyFee(draft);
+    const parsedDiscountPct = draft.hasRecurringDiscount
+      ? Math.min(100, Math.max(0, parseFloat(draft.recurringDiscountPercent.replace(',', '.')) || 0))
+      : 0;
+    const hasValidDiscount = draft.hasRecurringDiscount && parsedDiscountPct > 0;
+    const pricingPreview = computeDiscountedValue(
+      monthlyFeeVal,
+      hasValidDiscount ? parsedDiscountPct : 0
     );
+    const isPaid = normalizedStatus === 'em_dia';
+    const unchangedPricing =
+      existingEnr &&
+      roundCurrency(existingEnr.monthlyFee) === roundCurrency(monthlyFeeVal) &&
+      Boolean(existingEnr.hasRecurringDiscount) === hasValidDiscount &&
+      Number(existingEnr.recurringDiscountPercent ?? 0) === (hasValidDiscount ? parsedDiscountPct : 0);
+
+    const resolvedPaidAmount = isPaid
+      ? unchangedPricing && existingEnr?.effectivePaidAmount !== undefined
+        ? existingEnr.effectivePaidAmount
+        : pricingPreview.discountedFee
+      : undefined;
+    const resolvedDiscountAmount =
+      isPaid && resolvedPaidAmount !== undefined
+        ? roundCurrency(Math.max(0, monthlyFeeVal - resolvedPaidAmount))
+        : undefined;
+    const resolvedPaymentDate = isPaid ? (existingEnr?.paymentDate || draft.paymentDate || todayIso) : undefined;
+    const resolvedPaymentMethod = isPaid ? (existingEnr?.paymentMethod || draft.paymentMethod) : undefined;
+
+    const targetYm = dueDateIso.slice(0, 7);
+    const nextMonthlyPayments = { ...(existingEnr?.monthlyPayments || draft.monthlyPayments || {}) };
+    nextMonthlyPayments[targetYm] = {
+      periodKey: targetYm,
+      status: normalizedStatus,
+      originalFee: monthlyFeeVal,
+      discountedFee: pricingPreview.discountedFee,
+      ...(isPaid
+        ? {
+            effectivePaidAmount: resolvedPaidAmount,
+            discountAmount: resolvedDiscountAmount,
+            paymentDate: resolvedPaymentDate,
+            paymentMethod: resolvedPaymentMethod,
+          }
+        : {}),
+    };
+
+    return {
+      ...(existingEnr || {}),
+      id: draft.id || existingEnr?.id || `enr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      modalityId: chosenMod?.id || existingEnr?.modalityId || 'mod-1',
+      modalityName: chosenMod?.name || existingEnr?.modalityName || 'Pilates em Aparelhos',
+      daysPerWeek: chosenMod?.daysPerWeek || normalizedSlots.length || draft.daysPerWeek,
+      scheduleDays: normalizedSlots.map(s => s.day),
+      scheduleTime: primarySlot?.time || draft.scheduleTime,
+      scheduleSlots: normalizedSlots,
+      instructorId: primarySlot?.instructorId || chosenInst?.id || '',
+      instructorName: combinedInstructorName,
+      monthlyFee: monthlyFeeVal,
+      hasRecurringDiscount: hasValidDiscount,
+      recurringDiscountPercent: hasValidDiscount ? parsedDiscountPct : 0,
+      recurringDiscountReason:
+        hasValidDiscount && draft.recurringDiscountReason.trim()
+          ? draft.recurringDiscountReason.trim()
+          : undefined,
+      dueDay: parsedDueDay,
+      paymentStatus: normalizedStatus,
+      startDate: effectiveStart,
+      paymentDate: resolvedPaymentDate,
+      effectivePaidAmount: resolvedPaidAmount,
+      discountAmount: resolvedDiscountAmount,
+      paymentMethod: resolvedPaymentMethod,
+      monthlyPayments: nextMonthlyPayments,
+    };
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -310,11 +581,6 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   };
 
   const resetForm = () => {
-    const defaultInstId = instructors[0]?.id || '';
-    const defaultDays = ['Terça', 'Quinta'];
-    const defaultSchedule = getAvailableSlotsForEnrollment(operatingConfig, defaultInstId, defaultDays);
-    const defaultTime = defaultSchedule.slots[0] || '08:00';
-
     setName('');
     setBirthDate('1990-01-01');
     setCpf('');
@@ -330,20 +596,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     setConsentImageUse(true);
     setConsentMedicalCertificate(true);
     setIncludeEnrollment(true);
-    setSelectedModalityId(modalities[0]?.id || '');
-    setDaysPerWeek(2);
-    setSelectedDays(defaultDays);
-    setScheduleTime(defaultTime);
-    setInstructorId(defaultInstId);
-    setScheduleSlots(defaultDays.map(day => buildSlotForDay(day, defaultInstId, defaultTime)));
-    setDueDayInput('10');
-    setStartDate(toLocalIsoDate(new Date()));
-    setPaymentStatus('pendente');
-    setHasRecurringDiscount(false);
-    setRecurringDiscountPercent('5');
-    setRecurringDiscountReason('Indicação / Matrícula em Família');
+    setEnrollmentDrafts([createDefaultDraft()]);
+    setActiveDraftIndex(0);
     setEditingStudent(null);
-    setDuplicatingFromStudent(null);
   };
 
   const handleOpenAdd = () => {
@@ -351,76 +606,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     setIsAddStudentOpen(true);
   };
 
-  const handleOpenDuplicate = (student: Student) => {
-    setEditingStudent(null);
-    setDuplicatingFromStudent(student);
-
-    setName(student.name);
-    setBirthDate(student.birthDate || '1990-01-01');
-    setCpf(student.cpf || '');
-    setPhone(student.phone || '');
-    setEmail(student.email || '');
-    setAddress(student.address || '');
-    setPhotoUrl(student.photoUrl || '');
-    setEmergencyContact(student.emergencyContact || '');
-    setEmergencyPhone(student.emergencyPhone || '');
-    setProfession(student.profession || '');
-    setObservations(student.observations || '');
-    setStatus('ativo');
-    setConsentImageUse(student.consentImageUse ?? true);
-    setConsentMedicalCertificate(student.consentMedicalCertificate ?? true);
-
-    const activeMods = modalities.filter(m => m.active);
-    const modPool = activeMods.length > 0 ? activeMods : modalities;
-    const alternativeMod =
-      modPool.find(m => m.id !== student.enrollment?.modalityId) || modPool[0];
-    const targetModId = alternativeMod?.id || '';
-    const targetDaysCount =
-      alternativeMod && alternativeMod.daysPerWeek > 0 ? alternativeMod.daysPerWeek : 2;
-
-    const baseInstId =
-      instructors.find(i => i.status === 'Ativo')?.id || instructors[0]?.id || '';
-    const baseInstSchedule = getEffectiveScheduleForInstructor(operatingConfig, baseInstId);
-    const openDays = availableWeekDays.filter((day) => {
-      const dayNum = DAY_NAME_TO_NUMBER[day];
-      const cfg = baseInstSchedule.find(d => d.dayOfWeek === dayNum);
-      return cfg?.enabled ?? true;
-    });
-    const candidatePool = openDays.length > 0 ? openDays : availableWeekDays;
-    const sourceDays = student.enrollment?.scheduleDays || [];
-    const nonConflictingDays = candidatePool.filter(d => !sourceDays.includes(d));
-    const chosenDays = sortWeekDays(
-      (nonConflictingDays.length >= targetDaysCount
-        ? nonConflictingDays
-        : candidatePool
-      ).slice(0, targetDaysCount)
-    );
-    const nextScheduleInfo = getAvailableSlotsForEnrollment(
-      operatingConfig,
-      baseInstId,
-      chosenDays
-    );
-    const nextTime = nextScheduleInfo.slots[0] || '08:00';
-
-    setIncludeEnrollment(true);
-    setSelectedModalityId(targetModId);
-    setDaysPerWeek(targetDaysCount);
-    setInstructorId(baseInstId);
-    setSelectedDays(chosenDays);
-    setScheduleTime(nextTime);
-    setScheduleSlots(chosenDays.map(day => buildSlotForDay(day, baseInstId, nextTime)));
-    setDueDayInput((student.enrollment?.dueDay || 10).toString());
-    setStartDate(toLocalIsoDate(new Date()));
-    setPaymentStatus('pendente');
-    setHasRecurringDiscount(false);
-    setRecurringDiscountPercent('5');
-    setRecurringDiscountReason('Indicação / Matrícula em Família');
-
-    setIsAddStudentOpen(true);
+  const handleOpenAddEnrollmentModal = (student: Student) => {
+    const existing = getStudentEnrollments(student);
+    setMatriculaModalStudent(student);
+    setQuickDraft(createDefaultDraft(existing));
   };
 
   const handleOpenEdit = (student: Student) => {
-    setDuplicatingFromStudent(null);
     setEditingStudent(student);
     setName(student.name);
     setBirthDate(student.birthDate);
@@ -437,168 +629,58 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     setConsentImageUse(student.consentImageUse ?? true);
     setConsentMedicalCertificate(student.consentMedicalCertificate ?? true);
 
-    if (student.enrollment) {
-      const billing = getEffectiveBillingStatus(student.enrollment, student.createdAt);
-      const existingSlots = getEnrollmentSlots(student.enrollment);
-      const sortedSlots = [...existingSlots].sort(
-        (a, b) => WEEKDAY_ORDER.indexOf(a.day) - WEEKDAY_ORDER.indexOf(b.day)
-      );
+    const existingEnrollments = getStudentEnrollments(student);
+    if (existingEnrollments.length > 0) {
       setIncludeEnrollment(true);
-      setSelectedModalityId(student.enrollment.modalityId);
-      setDaysPerWeek(student.enrollment.daysPerWeek);
-      setSelectedDays(sortedSlots.map(s => s.day));
-      setScheduleTime(sortedSlots[0]?.time || student.enrollment.scheduleTime);
-      setInstructorId(sortedSlots[0]?.instructorId || student.enrollment.instructorId);
-      setScheduleSlots(sortedSlots);
-      setDueDayInput((student.enrollment.dueDay || 10).toString());
-      setStartDate(student.enrollment.startDate || student.createdAt || toLocalIsoDate(new Date()));
-      setPaymentStatus(
-        billing.status === 'pago'
-          ? 'em_dia'
-          : billing.status === 'a_vencer'
-          ? 'pendente'
-          : 'atrasado'
-      );
-      const hasDisc = Boolean(
-        student.enrollment.hasRecurringDiscount &&
-          (student.enrollment.recurringDiscountPercent ?? 0) > 0
-      );
-      setHasRecurringDiscount(hasDisc);
-      setRecurringDiscountPercent(
-        hasDisc ? String(student.enrollment.recurringDiscountPercent) : '5'
-      );
-      setRecurringDiscountReason(
-        student.enrollment.recurringDiscountReason || 'Indicação / Matrícula em Família'
-      );
+      setEnrollmentDrafts(existingEnrollments.map(enr => enrollmentToDraft(enr, student.createdAt)));
+      setActiveDraftIndex(0);
     } else {
       setIncludeEnrollment(false);
-      setStartDate(student.createdAt || toLocalIsoDate(new Date()));
-      setPaymentStatus('pendente');
-      setHasRecurringDiscount(false);
-      setRecurringDiscountPercent('5');
-      setRecurringDiscountReason('Indicação / Matrícula em Família');
+      setEnrollmentDrafts([createDefaultDraft()]);
+      setActiveDraftIndex(0);
     }
 
     setIsAddStudentOpen(true);
+  };
+
+  const handleAddDraftTab = () => {
+    setEnrollmentDrafts((prev) => {
+      const virtualExisting = prev.map((d) => ({
+        modalityId: d.modalityId,
+        scheduleDays: d.selectedDays,
+        dueDay: parseDraftDueDay(d.dueDayInput),
+      })) as Enrollment[];
+      const next = [...prev, createDefaultDraft(virtualExisting)];
+      setActiveDraftIndex(next.length - 1);
+      return next;
+    });
+  };
+
+  const handleRemoveDraftTab = (indexToRemove: number) => {
+    setEnrollmentDrafts((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((_, i) => i !== indexToRemove);
+      setActiveDraftIndex((curr) => Math.min(curr, next.length - 1));
+      return next;
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !phone.trim()) return;
 
-    let enrollmentData: Enrollment | undefined = undefined;
-
-    if (includeEnrollment && selectedModalityId) {
-      const chosenMod = modalities.find(m => m.id === selectedModalityId);
-      const chosenInst = instructors.find(i => i.id === instructorId) || instructors[0];
-      const existingEnr = editingStudent?.enrollment;
-      const parsedDueDay = getParsedDueDay();
-      const effectiveStart = startDate || toLocalIsoDate(new Date());
-      const todayIso = toLocalIsoDate(new Date());
-      const dueDateIso = getCycleDueDateIso(parsedDueDay, effectiveStart);
-
-      const normalizedSlots: EnrollmentScheduleSlot[] = (scheduleSlots.length > 0
-        ? scheduleSlots
-        : (selectedDays.length > 0 ? selectedDays : ['Segunda', 'Quarta']).map(day =>
-            buildSlotForDay(day, chosenInst?.id || '', scheduleTime)
-          )
-      ).map(sl => {
-        const matchedInst = instructors.find(i => i.id === sl.instructorId);
-        return {
-          day: sl.day,
-          time: sl.time || scheduleTime || '08:00',
-          instructorId: matchedInst?.id || sl.instructorId || chosenInst?.id || '',
-          instructorName: matchedInst?.name || sl.instructorName || chosenInst?.name || 'A definir',
-        };
-      });
-      const primarySlot = normalizedSlots[0];
-      const combinedInstructorName = formatEnrollmentInstructorsSummary({
-        scheduleSlots: normalizedSlots,
-      } as Enrollment);
-
-      // Se o vencimento for >= Hoje e não estiver pago, nunca salva como vencido/atrasado
-      const normalizedStatus: 'em_dia' | 'pendente' | 'atrasado' =
-        paymentStatus === 'em_dia'
-          ? 'em_dia'
-          : todayIso > dueDateIso
-          ? 'atrasado'
-          : 'pendente';
-
-      const monthlyFeeVal = chosenMod?.price || 380.00;
-      const parsedDiscountPct = hasRecurringDiscount
-        ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
-        : 0;
-      const hasValidDiscount = hasRecurringDiscount && parsedDiscountPct > 0;
-      const pricingPreview = computeDiscountedValue(
-        monthlyFeeVal,
-        hasValidDiscount ? parsedDiscountPct : 0
-      );
-      const isPaid = normalizedStatus === 'em_dia';
-      const unchangedPricing =
-        existingEnr &&
-        roundCurrency(existingEnr.monthlyFee) === roundCurrency(monthlyFeeVal) &&
-        Boolean(existingEnr.hasRecurringDiscount) === hasValidDiscount &&
-        Number(existingEnr.recurringDiscountPercent ?? 0) === (hasValidDiscount ? parsedDiscountPct : 0);
-
-      const resolvedPaidAmount = isPaid
-        ? unchangedPricing && existingEnr?.effectivePaidAmount !== undefined
-          ? existingEnr.effectivePaidAmount
-          : pricingPreview.discountedFee
-        : undefined;
-      const resolvedDiscountAmount =
-        isPaid && resolvedPaidAmount !== undefined
-          ? roundCurrency(Math.max(0, monthlyFeeVal - resolvedPaidAmount))
-          : undefined;
-      const resolvedPaymentDate = isPaid ? (existingEnr?.paymentDate || todayIso) : undefined;
-      const resolvedPaymentMethod = isPaid ? existingEnr?.paymentMethod : undefined;
-
-      const targetYm = dueDateIso.slice(0, 7);
-      const nextMonthlyPayments = { ...(existingEnr?.monthlyPayments || {}) };
-      nextMonthlyPayments[targetYm] = {
-        periodKey: targetYm,
-        status: normalizedStatus,
-        originalFee: monthlyFeeVal,
-        discountedFee: pricingPreview.discountedFee,
-        ...(isPaid
-          ? {
-              effectivePaidAmount: resolvedPaidAmount,
-              discountAmount: resolvedDiscountAmount,
-              paymentDate: resolvedPaymentDate,
-              paymentMethod: resolvedPaymentMethod,
-            }
-          : {}),
-      };
-
-      enrollmentData = {
-        ...(existingEnr || {}),
-        modalityId: chosenMod?.id || 'mod-1',
-        modalityName: chosenMod?.name || 'Pilates em Aparelhos',
-        daysPerWeek: chosenMod?.daysPerWeek || normalizedSlots.length || daysPerWeek,
-        scheduleDays: normalizedSlots.map(s => s.day),
-        scheduleTime: primarySlot?.time || scheduleTime,
-        scheduleSlots: normalizedSlots,
-        instructorId: primarySlot?.instructorId || chosenInst?.id || '',
-        instructorName: combinedInstructorName,
-        monthlyFee: monthlyFeeVal,
-        hasRecurringDiscount: hasValidDiscount,
-        recurringDiscountPercent: hasValidDiscount ? parsedDiscountPct : 0,
-        recurringDiscountReason:
-          hasValidDiscount && recurringDiscountReason.trim()
-            ? recurringDiscountReason.trim()
-            : undefined,
-        dueDay: parsedDueDay,
-        paymentStatus: normalizedStatus,
-        startDate: effectiveStart,
-        paymentDate: resolvedPaymentDate,
-        effectivePaidAmount: resolvedPaidAmount,
-        discountAmount: resolvedDiscountAmount,
-        paymentMethod: resolvedPaymentMethod,
-        monthlyPayments: nextMonthlyPayments,
-      };
-    }
+    const existingEnrollments = editingStudent ? getStudentEnrollments(editingStudent) : [];
+    const builtEnrollments: Enrollment[] = includeEnrollment
+      ? enrollmentDrafts
+          .filter(d => Boolean(d.modalityId))
+          .map((draft) => {
+            const matchedExisting = existingEnrollments.find(e => e.id === draft.id);
+            return draftToEnrollment(draft, matchedExisting);
+          })
+      : [];
 
     if (editingStudent) {
-      const updated: Student = {
+      const baseUpdated: Student = {
         ...editingStudent,
         name,
         birthDate,
@@ -614,12 +696,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         status,
         consentImageUse,
         consentMedicalCertificate,
-        enrollment: enrollmentData || editingStudent.enrollment,
       };
-      onUpdateStudent(updated);
+      onUpdateStudent(withSyncedEnrollments(baseUpdated, builtEnrollments));
     } else {
-      const newStudent: Student = {
-        id: `std-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      const newStudentId = `std-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const baseNew: Student = {
+        id: newStudentId,
         name,
         birthDate,
         cpf: cpf || '000.000.000-00',
@@ -634,35 +716,44 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         consentImageUse,
         consentMedicalCertificate,
         status,
-        enrollment: enrollmentData,
-        createdAt: toLocalIsoDate(new Date())
+        createdAt: toLocalIsoDate(new Date()),
       };
-      onAddStudent(newStudent);
+      onAddStudent(withSyncedEnrollments(baseNew, builtEnrollments));
     }
 
     setIsAddStudentOpen(false);
     resetForm();
   };
 
+  // Totais gerais para cabeçalho/filtros (alunos únicos x matrículas)
+  const totalActiveEnrollmentsCount = students
+    .filter(s => s.status === 'ativo')
+    .reduce((acc, s) => acc + getStudentEnrollments(s).length, 0);
+
   // Filter students
   const filteredStudents = students.filter((s) => {
+    const term = searchTerm.toLowerCase();
+    const modalitiesSummary = formatStudentModalitiesSummary(s).toLowerCase();
+    const enrollmentsList = getStudentEnrollments(s);
     const matchesSearch = 
-      s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      s.name.toLowerCase().includes(term) ||
       s.phone.includes(searchTerm) ||
-      (s.email && s.email.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (s.address && s.address.toLowerCase().includes(searchTerm.toLowerCase())) ||
+      modalitiesSummary.includes(term) ||
+      enrollmentsList.some(e => e.instructorName.toLowerCase().includes(term)) ||
+      (s.email && s.email.toLowerCase().includes(term)) ||
+      (s.address && s.address.toLowerCase().includes(term)) ||
       (s.cpf && s.cpf.includes(searchTerm)) ||
-      (s.profession && s.profession.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (s.observations && s.observations.toLowerCase().includes(searchTerm.toLowerCase()));
+      (s.profession && s.profession.toLowerCase().includes(term)) ||
+      (s.observations && s.observations.toLowerCase().includes(term));
 
     const matchesStatus = statusFilter === 'all' || s.status === statusFilter;
 
     let matchesPayment = true;
     if (canViewFinancialInfo && paymentFilter !== 'all') {
-      if (!s.enrollment) {
+      if (enrollmentsList.length === 0) {
         matchesPayment = false;
       } else {
-        const billing = getEffectiveBillingStatus(s.enrollment, s.createdAt);
+        const billing = getStudentEffectiveBillingStatus(s);
         if (paymentFilter === 'em_dia') matchesPayment = billing.status === 'pago';
         else if (paymentFilter === 'pendente') matchesPayment = billing.status === 'a_vencer';
         else if (paymentFilter === 'atrasado') matchesPayment = billing.status === 'vencido';
@@ -673,8 +764,8 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   }).sort((a, b) => {
     const cmp = a.name.trim().localeCompare(b.name.trim(), 'pt-BR', { sensitivity: 'base' });
     if (cmp !== 0) return sortOrder === 'asc' ? cmp : -cmp;
-    const modA = a.enrollment?.modalityName || '';
-    const modB = b.enrollment?.modalityName || '';
+    const modA = formatStudentModalitiesSummary(a);
+    const modB = formatStudentModalitiesSummary(b);
     const modCmp = modA.localeCompare(modB, 'pt-BR', { sensitivity: 'base' });
     if (modCmp !== 0) return sortOrder === 'asc' ? modCmp : -modCmp;
     return a.id.localeCompare(b.id);
@@ -797,8 +888,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
               className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
                 statusFilter === 'ativo' ? 'bg-white text-zinc-900 shadow-2xs font-bold' : 'text-zinc-600 hover:text-zinc-900'
               }`}
+              title={`${students.filter(s => s.status === 'ativo').length} alunos únicos ativos (${totalActiveEnrollmentsCount} matrículas ativas)`}
             >
-              Ativos ({students.filter(s => s.status === 'ativo').length})
+              Ativos ({students.filter(s => s.status === 'ativo').length} · {totalActiveEnrollmentsCount} matr.)
             </button>
             <button
               onClick={() => setStatusFilter('inativo')}
@@ -875,12 +967,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             </div>
           ) : (
             filteredStudents.map((student) => {
-              const billing = student.enrollment
-                ? getEffectiveBillingStatus(student.enrollment, student.createdAt)
-                : null;
-              const isOverdue = billing?.status === 'vencido';
-              const isUpcoming = billing?.status === 'a_vencer';
-              const tenure = student.enrollment ? calculateStudioTenure(student.enrollment.startDate) : null;
+              const studentEnrollments = getStudentEnrollments(student);
+              const billingSummary =
+                studentEnrollments.length > 0 ? getStudentEffectiveBillingStatus(student) : null;
+              const isOverdue = billingSummary?.status === 'vencido';
+              const isUpcoming = billingSummary?.status === 'a_vencer';
+              const earliestStart = getEarliestEnrollmentStartDate(student);
+              const tenure = earliestStart ? calculateStudioTenure(earliestStart) : null;
 
               return (
                 <div key={student.id} className="p-4 space-y-3 text-xs">
@@ -912,6 +1005,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                           }`}>
                             {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
                           </span>
+                          {studentEnrollments.length > 1 && (
+                            <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200/70">
+                              {studentEnrollments.length} matrículas
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-zinc-500 mt-0.5">
                           {student.phone} · Nasc: {student.birthDate}
@@ -919,7 +1017,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                       </div>
                     </div>
 
-                    {canViewFinancialInfo && student.enrollment && (
+                    {canViewFinancialInfo && billingSummary && (
                       <div className="text-right shrink-0">
                         <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
                           isOverdue
@@ -928,10 +1026,18 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             ? 'bg-amber-100 text-amber-800'
                             : 'bg-emerald-100 text-emerald-800'
                         }`}>
-                          {isOverdue ? 'Vencida' : isUpcoming ? `Dia ${student.enrollment.dueDay}` : 'Pago'}
+                          {billingSummary.isPartiallyPaid
+                            ? `Parcial (${billingSummary.paidCount}/${billingSummary.totalCount})`
+                            : isOverdue
+                            ? 'Vencida'
+                            : isUpcoming && studentEnrollments.length === 1
+                            ? `Dia ${studentEnrollments[0].dueDay}`
+                            : isUpcoming
+                            ? 'A Vencer'
+                            : 'Pago'}
                         </span>
                         <div className="text-[11px] font-mono font-bold text-teal-900 mt-0.5">
-                          R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
+                          R$ {billingSummary.discountedTotal.toFixed(2)}
                         </div>
                       </div>
                     )}
@@ -943,14 +1049,30 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                       <div className="truncate text-zinc-800">{student.address || 'Endereço não cadastrado'}</div>
                       <div className="truncate text-zinc-500">{student.email || 'E-mail não cadastrado'}</div>
                     </div>
-                    <div>
-                      <span className="text-zinc-400 text-[10px] uppercase font-semibold block">Matrícula & Tempo no Studio</span>
-                      {student.enrollment ? (
-                        <div>
-                          <span className="font-semibold text-zinc-900 block">{student.enrollment.modalityName}</span>
-                          <span className="text-zinc-600 block">
-                            {formatEnrollmentScheduleSummary(student.enrollment)} · {formatEnrollmentInstructorsSummary(student.enrollment)}
-                          </span>
+                    <div className="space-y-1.5">
+                      <span className="text-zinc-400 text-[10px] uppercase font-semibold block">
+                        Matrículas ({studentEnrollments.length}) & Tempo no Studio
+                      </span>
+                      {studentEnrollments.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {studentEnrollments.map((enr, idx) => (
+                            <div
+                              key={enr.id || idx}
+                              className={studentEnrollments.length > 1 ? 'pb-1 border-b border-zinc-200/70 last:border-b-0 last:pb-0' : ''}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-zinc-900">{enr.modalityName}</span>
+                                {canViewFinancialInfo && (
+                                  <span className="font-mono font-semibold text-teal-800 text-[10px]">
+                                    R$ {getEnrollmentDiscountedFee(enr).toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-zinc-600 block">
+                                {formatEnrollmentScheduleSummary(enr)} · {formatEnrollmentInstructorsSummary(enr)}
+                              </span>
+                            </div>
+                          ))}
                           {tenure && (
                             <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200/70 text-[10px] font-bold">
                               <Clock className="w-3 h-3" />
@@ -960,23 +1082,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                         </div>
                       ) : (
                         <button
-                          onClick={() => {
-                            const defaultDays = ['Segunda', 'Quarta'];
-                            const defaultInstId = instructors[0]?.id || '';
-                            const info = getAvailableSlotsForEnrollment(operatingConfig, defaultInstId, defaultDays);
-                            const defaultTime = info.slots[0] || '08:00';
-                            setMatriculaModalStudent(student);
-                            setSelectedModalityId(modalities[0]?.id || '');
-                            setInstructorId(defaultInstId);
-                            setSelectedDays(defaultDays);
-                            setScheduleTime(defaultTime);
-                            setScheduleSlots(defaultDays.map(day => buildSlotForDay(day, defaultInstId, defaultTime)));
-                            setDueDayInput('10');
-                            setStartDate(toLocalIsoDate(new Date()));
-                            setHasRecurringDiscount(false);
-                            setRecurringDiscountPercent('5');
-                            setRecurringDiscountReason('Indicação / Matrícula em Família');
-                          }}
+                          onClick={() => handleOpenAddEnrollmentModal(student)}
                           className="text-teal-700 font-semibold hover:underline"
                         >
                           + Vincular Matrícula
@@ -1013,11 +1119,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                       </button>
                     )}
                     <button
-                      onClick={() => handleOpenDuplicate(student)}
+                      onClick={() => handleOpenAddEnrollmentModal(student)}
                       className="flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold text-[11px] border border-indigo-200/70"
                     >
-                      <Copy className="w-3 h-3 text-indigo-700" />
-                      <span>Duplicar</span>
+                      <Plus className="w-3 h-3 text-indigo-700" />
+                      <span>Matrícula</span>
                     </button>
                     <button
                       onClick={() => handleOpenEdit(student)}
@@ -1035,8 +1141,8 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                     </button>
                     <a
                       href={`https://wa.me/55${student.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                        canViewFinancialInfo && isOverdue
-                          ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}.`
+                        canViewFinancialInfo && isOverdue && billingSummary
+                          ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${billingSummary.discountedTotal.toFixed(2)}.`
                           : `Olá ${student.name.split(' ')[0]}! Tudo bem? Aqui é do Studio Ana Paula Rodrigues Pilates e Fisioterapia.`
                       )}`}
                       target="_blank"
@@ -1124,11 +1230,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                   </tr>
                 ) : (
                   filteredStudents.map((student) => {
-                    const billing = student.enrollment
-                      ? getEffectiveBillingStatus(student.enrollment, student.createdAt)
-                      : null;
-                    const isOverdue = billing?.status === 'vencido';
-                    const isUpcoming = billing?.status === 'a_vencer';
+                    const studentEnrollments = getStudentEnrollments(student);
+                    const billingSummary =
+                      studentEnrollments.length > 0 ? getStudentEffectiveBillingStatus(student) : null;
+                    const isOverdue = billingSummary?.status === 'vencido';
+                    const isUpcoming = billingSummary?.status === 'a_vencer';
+                    const earliestStart = getEarliestEnrollmentStartDate(student);
 
                     return (
                       <tr key={student.id} className="hover:bg-zinc-50/70 transition-colors align-top">
@@ -1162,6 +1269,14 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                 }`}>
                                   {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
                                 </span>
+                                {studentEnrollments.length > 1 && (
+                                  <span
+                                    className="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-bold shrink-0 bg-indigo-50 text-indigo-800 border border-indigo-200/70"
+                                    title={`${studentEnrollments.length} modalidades matriculadas neste cadastro`}
+                                  >
+                                    {studentEnrollments.length} matr.
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[10.5px] text-zinc-500 mt-0.5 leading-tight break-words">
                                 <span>{student.phone}</span>
@@ -1212,52 +1327,41 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
                         {/* Modality & Schedule */}
                         <td className="px-2.5 xl:px-3 py-3">
-                          {student.enrollment ? (
-                            <div className="min-w-0 space-y-1">
-                              <span
-                                className="font-semibold text-zinc-900 block leading-snug break-words text-[11px]"
-                                title={student.enrollment.modalityName}
-                              >
-                                {student.enrollment.modalityName}
-                              </span>
-                              {hasDistinctSlotTimesOrInstructors(student.enrollment) ? (
-                                <div className="flex flex-wrap gap-1">
-                                  {getEnrollmentSlots(student.enrollment).map((sl) => (
-                                    <span
-                                      key={sl.day}
-                                      className="inline-flex items-center px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-700 font-mono text-[9.5px]"
-                                    >
-                                      {sl.day.slice(0, 3)} {sl.time}
+                          {studentEnrollments.length > 0 ? (
+                            <div className="min-w-0 space-y-1.5">
+                              {studentEnrollments.map((enr, idx) => (
+                                <div
+                                  key={enr.id || idx}
+                                  className={studentEnrollments.length > 1 ? 'pb-1 border-b border-zinc-100 last:border-b-0 last:pb-0' : ''}
+                                >
+                                  <span
+                                    className="font-semibold text-zinc-900 block leading-snug break-words text-[11px]"
+                                    title={enr.modalityName}
+                                  >
+                                    {enr.modalityName}
+                                  </span>
+                                  {hasDistinctSlotTimesOrInstructors(enr) ? (
+                                    <div className="flex flex-wrap gap-1 mt-0.5">
+                                      {getEnrollmentSlots(enr).map((sl) => (
+                                        <span
+                                          key={`${enr.id}-${sl.day}`}
+                                          className="inline-flex items-center px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-700 font-mono text-[9.5px]"
+                                        >
+                                          {sl.day.slice(0, 3)} {sl.time}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10.5px] text-zinc-500 block leading-snug break-words">
+                                      {formatEnrollmentScheduleSummary(enr)}
                                     </span>
-                                  ))}
+                                  )}
                                 </div>
-                              ) : (
-                                <span className="text-[10.5px] text-zinc-500 block leading-snug break-words">
-                                  {formatEnrollmentScheduleSummary(student.enrollment)}
-                                </span>
-                              )}
+                              ))}
                             </div>
                           ) : (
                             <button
-                              onClick={() => {
-                                const defaultDays = ['Segunda', 'Quarta'];
-                                const defaultInstId = instructors[0]?.id || '';
-                                const info = getAvailableSlotsForEnrollment(operatingConfig, defaultInstId, defaultDays);
-                                const defaultTime = info.slots[0] || '08:00';
-                                setMatriculaModalStudent(student);
-                                setSelectedModalityId(modalities[0]?.id || '');
-                                setInstructorId(defaultInstId);
-                                setSelectedDays(defaultDays);
-                                setScheduleTime(defaultTime);
-                                setScheduleSlots(
-                                  defaultDays.map(day => buildSlotForDay(day, defaultInstId, defaultTime))
-                                );
-                                setDueDayInput('10');
-                                setStartDate(toLocalIsoDate(new Date()));
-                                setHasRecurringDiscount(false);
-                                setRecurringDiscountPercent('5');
-                                setRecurringDiscountReason('Indicação / Matrícula em Família');
-                              }}
+                              onClick={() => handleOpenAddEnrollmentModal(student)}
                               className="text-[11px] text-teal-700 font-semibold hover:underline inline-flex items-center gap-1"
                             >
                               <BookmarkCheck className="w-3.5 h-3.5 shrink-0" />
@@ -1268,9 +1372,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
                         {/* Tempo no Studio */}
                         <td className="px-2 xl:px-3 py-3">
-                          {student.enrollment ? (
+                          {studentEnrollments.length > 0 ? (
                             (() => {
-                              const tenure = calculateStudioTenure(student.enrollment.startDate);
+                              const tenure = calculateStudioTenure(earliestStart);
                               if (!tenure) {
                                 return (
                                   <span className="text-[10.5px] text-zinc-400 italic">
@@ -1303,16 +1407,20 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
                         {/* Instructor */}
                         <td className="px-2 xl:px-3 py-3 text-zinc-800">
-                          {student.enrollment ? (
-                            <div className="min-w-0">
-                              <span className="font-medium block text-[11px] leading-snug break-words">
-                                {formatEnrollmentInstructorsSummary(student.enrollment)}
-                              </span>
-                              {getEnrollmentInstructorShares(student.enrollment).length > 1 && (
-                                <span className="text-[9.5px] text-teal-700 font-semibold block mt-0.5">
-                                  {canViewFinancialInfo ? 'Comissão dividida' : 'Profs. alternados'}
-                                </span>
-                              )}
+                          {studentEnrollments.length > 0 ? (
+                            <div className="min-w-0 space-y-1">
+                              {studentEnrollments.map((enr, idx) => (
+                                <div key={enr.id || idx}>
+                                  <span className="font-medium block text-[11px] leading-snug break-words">
+                                    {formatEnrollmentInstructorsSummary(enr)}
+                                  </span>
+                                  {getEnrollmentInstructorShares(enr).length > 1 && (
+                                    <span className="text-[9.5px] text-teal-700 font-semibold block">
+                                      {canViewFinancialInfo ? 'Comissão dividida' : 'Profs. alternados'}
+                                    </span>
+                                  )}
+                                </div>
+                              ))}
                             </div>
                           ) : (
                             <span className="text-zinc-400 italic">-</span>
@@ -1322,7 +1430,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                         {/* Monthly Fee & Status */}
                         {canViewFinancialInfo && (
                           <td className="px-2 xl:px-3 py-3 text-center">
-                            {student.enrollment ? (
+                            {billingSummary ? (
                               <div>
                                 <span className={`inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-tight ${
                                   isOverdue
@@ -1331,29 +1439,40 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                     ? 'bg-amber-100 text-amber-800'
                                     : 'bg-emerald-100 text-emerald-800'
                                 }`}>
-                                  {isOverdue
+                                  {billingSummary.isPartiallyPaid
+                                    ? `Parcial (${billingSummary.paidCount}/${billingSummary.totalCount})`
+                                    : isOverdue
                                     ? 'Vencida'
+                                    : isUpcoming && studentEnrollments.length === 1
+                                    ? `Dia ${studentEnrollments[0].dueDay}`
                                     : isUpcoming
-                                    ? `Dia ${student.enrollment.dueDay}`
+                                    ? 'A Vencer'
                                     : 'Em Dia'}
                                 </span>
-                                {hasEnrollmentRecurringDiscount(student.enrollment) ? (
+                                {billingSummary.originalTotal > billingSummary.discountedTotal ? (
                                   <div className="mt-0.5 space-y-0.5">
                                     <div className="text-[10.5px] font-mono font-bold text-teal-800">
-                                      R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
+                                      R$ {billingSummary.discountedTotal.toFixed(2)}
                                     </div>
                                     <div className="flex items-center justify-center flex-wrap gap-0.5 text-[9.5px]">
                                       <span className="line-through font-mono text-zinc-400">
-                                        R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                                        R$ {billingSummary.originalTotal.toFixed(2)}
                                       </span>
-                                      <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
-                                        -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%
-                                      </span>
+                                      {studentEnrollments.length === 1 && (
+                                        <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                                          -{getEnrollmentRecurringDiscountPercent(studentEnrollments[0])}%
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
                                 ) : (
-                                  <div className="text-[10.5px] font-mono text-zinc-600 mt-0.5">
-                                    R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
+                                  <div className="text-[10.5px] font-mono font-bold text-zinc-800 mt-0.5">
+                                    R$ {billingSummary.discountedTotal.toFixed(2)}
+                                  </div>
+                                )}
+                                {studentEnrollments.length > 1 && (
+                                  <div className="text-[9px] text-zinc-500 font-mono mt-0.5 leading-tight">
+                                    ({studentEnrollments.map(e => `R$${getEnrollmentDiscountedFee(e).toFixed(0)}`).join(' + ')})
                                   </div>
                                 )}
                               </div>
@@ -1400,12 +1519,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               )}
 
                               <button
-                                onClick={() => handleOpenDuplicate(student)}
+                                onClick={() => handleOpenAddEnrollmentModal(student)}
                                 className="inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-semibold text-[10px] transition-colors border border-indigo-200/70 shadow-2xs"
-                                title="Duplicar cadastro deste aluno para ativar nova matrícula com outra modalidade"
+                                title="Incluir nova matrícula/modalidade neste mesmo cadastro"
                               >
-                                <Copy className="w-3 h-3 text-indigo-700 shrink-0" />
-                                <span>Duplicar</span>
+                                <Plus className="w-3 h-3 text-indigo-700 shrink-0" />
+                                <span>Matrícula</span>
                               </button>
                             </div>
 
@@ -1414,7 +1533,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               <button
                                 onClick={() => handleOpenEdit(student)}
                                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 hover:text-zinc-900 font-medium text-[10px] transition-colors"
-                                title="Editar Dados, Fotos e Matrícula"
+                                title="Editar Dados, Fotos e Matrículas"
                               >
                                 <Edit3 className="w-3 h-3 text-zinc-700 shrink-0" />
                                 <span>Editar</span>
@@ -1431,8 +1550,8 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
                               <a
                                 href={`https://wa.me/55${student.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                                  canViewFinancialInfo && isOverdue
-                                    ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}.`
+                                  canViewFinancialInfo && isOverdue && billingSummary
+                                    ? `Olá ${student.name.split(' ')[0]}! Aqui é do Studio Ana Paula Rodrigues. Passando para lembrar da sua mensalidade deste mês no valor de R$ ${billingSummary.discountedTotal.toFixed(2)}.`
                                     : `Olá ${student.name.split(' ')[0]}! Tudo bem? Aqui é do Studio Ana Paula Rodrigues Pilates e Fisioterapia.`
                                 )}`}
                                 target="_blank"
@@ -1476,22 +1595,18 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             <div className="flex items-center justify-between pb-3 border-b border-zinc-100 mb-4">
               <div className="flex items-center gap-2">
                 <div className="p-2 rounded-xl bg-zinc-950 text-teal-400">
-                  {duplicatingFromStudent ? <Copy className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
+                  <UserPlus className="w-4 h-4" />
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-zinc-900">
                     {editingStudent
                       ? `Editar Aluno - ${editingStudent.name}`
-                      : duplicatingFromStudent
-                      ? `Duplicar Cadastro & Nova Matrícula - ${duplicatingFromStudent.name}`
-                      : 'Cadastrar Aluno & Inclusão de Matrícula'}
+                      : 'Cadastrar Aluno & Inclusão de Matrícula(s)'}
                   </h3>
                   <p className="text-[11px] text-zinc-500">
                     {editingStudent
-                      ? 'Atualize dados pessoais, foto, consentimentos contratuais e matrícula'
-                      : duplicatingFromStudent
-                      ? 'Dados cadastrais copiados. Escolha outra modalidade e os horários desta nova matrícula.'
-                      : 'Preencha os dados do aluno, anexe fotos e vincule o serviço'}
+                      ? 'Atualize dados pessoais, foto, consentimentos contratuais e matrículas do aluno'
+                      : 'Preencha os dados do aluno, anexe fotos e vincule uma ou mais modalidades'}
                   </p>
                 </div>
               </div>
@@ -1499,7 +1614,6 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
               <button
                 onClick={() => {
                   setIsAddStudentOpen(false);
-                  setDuplicatingFromStudent(null);
                 }}
                 className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700"
               >
@@ -1508,23 +1622,6 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
             </div>
 
             <form onSubmit={handleSubmit} className="overflow-y-auto space-y-5 pr-1 flex-1">
-              {duplicatingFromStudent && (
-                <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 flex items-start gap-2.5">
-                  <Copy className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5 text-[11px]">
-                    <span className="font-bold block">
-                      Duplicando cadastro de {duplicatingFromStudent.name} para nova matrícula
-                    </span>
-                    <p className="text-indigo-800 leading-snug">
-                      Dados pessoais, foto e consentimentos foram mantidos.{' '}
-                      {duplicatingFromStudent.enrollment
-                        ? `O cadastro original permanece ativo com "${duplicatingFromStudent.enrollment.modalityName}". `
-                        : ''}
-                      Selecione a nova modalidade e os horários na Etapa 2 abaixo.
-                    </p>
-                  </div>
-                </div>
-              )}
               
               {/* Seção 1: Dados do Aluno */}
               <div className="space-y-3">
@@ -1734,530 +1831,731 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                 </div>
               </div>
 
-              {/* Seção 2: Inclusão da Matrícula */}
+              {/* Seção 2: Inclusão de Uma ou Mais Matrículas */}
               <div className="space-y-3 pt-3 border-t border-zinc-200">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="font-bold text-zinc-900 flex items-center gap-1.5">
                     <span className="w-4 h-4 rounded-full bg-teal-100 text-teal-800 text-[10px] flex items-center justify-center font-bold">2</span>
-                    <span>Inclusão da Matrícula do Aluno</span>
+                    <span>Matrículas & Modalidades no Mesmo Cadastro</span>
                   </h4>
-                  <label className="flex items-center gap-1.5 text-xs text-teal-800 font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeEnrollment}
-                      onChange={(e) => setIncludeEnrollment(e.target.checked)}
-                      className="accent-teal-600 rounded"
-                    />
-                    <span>Ativar matrícula agora</span>
-                  </label>
+                  <div className="flex items-center gap-3">
+                    <label className="flex items-center gap-1.5 text-xs text-teal-800 font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeEnrollment}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setIncludeEnrollment(checked);
+                          if (checked && enrollmentDrafts.length === 0) {
+                            setEnrollmentDrafts([createDefaultDraft()]);
+                            setActiveDraftIndex(0);
+                          }
+                        }}
+                        className="accent-teal-600 rounded"
+                      />
+                      <span>Ativar matrícula agora</span>
+                    </label>
+                    {includeEnrollment && (
+                      <button
+                        type="button"
+                        onClick={handleAddDraftTab}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-[11px] transition-colors shadow-2xs"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar Outra Modalidade</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {includeEnrollment && (
-                  <div className="p-4 rounded-xl bg-teal-50/40 border border-teal-200/60 space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-zinc-700 font-semibold block mb-1">
-                          Tipo de Modalidade Cadastrada *
-                        </label>
-                        <select
-                          value={selectedModalityId}
-                          onChange={(e) => {
-                            setSelectedModalityId(e.target.value);
-                            const mod = modalities.find(m => m.id === e.target.value);
-                            if (mod && mod.daysPerWeek > 0) setDaysPerWeek(mod.daysPerWeek);
-                          }}
-                          className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:outline-none focus:ring-1 focus:ring-teal-600"
-                        >
-                          {sortModalities(modalities, 'type_alpha').map((mod) => (
-                            <option key={mod.id} value={mod.id}>
-                              {mod.name}
-                              {canViewFinancialInfo ? ` - R$ ${mod.price.toFixed(2)}` : ''}{' '}
-                              {mod.billingType === 'pacote' ? `(Pacote: ${mod.packageClasses || 10} aulas)` : mod.billingType === 'reposicao' ? '(Reposição)' : ''}
-                            </option>
-                          ))}
-                        </select>
-                        {duplicatingFromStudent?.enrollment?.modalityId === selectedModalityId && (
-                          <p className="text-[10px] text-amber-700 font-semibold mt-1">
-                            Observação: o cadastro original já possui matrícula nesta mesma modalidade.
-                          </p>
-                        )}
-                      </div>
+                {includeEnrollment && (() => {
+                  const {
+                    effectiveSchedule: activeEffectiveSchedule,
+                    info: activeScheduleInfo,
+                    weekDaysList: activeWeekDays,
+                  } = getDraftComputedSchedule(activeDraft);
 
-                      <div>
-                        <label className="text-zinc-700 font-semibold block mb-1">
-                          Professor Padrão *
-                        </label>
-                        <select
-                          value={instructorId}
-                          onChange={(e) => handleDefaultInstructorChange(e.target.value)}
-                          className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:outline-none focus:ring-1 focus:ring-teal-600"
-                        >
-                          {instructors.map((inst) => (
-                            <option key={inst.id} value={inst.id}>
-                              {inst.name} ({inst.councilNumber})
-                              {canViewFinancialInfo ? ` - Com.: ${inst.commissionPercentage}%` : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
+                  const consolidatedOriginalTotal = roundCurrency(
+                    enrollmentDrafts.reduce((acc, d) => acc + getDraftMonthlyFee(d), 0)
+                  );
+                  const consolidatedDiscountedTotal = roundCurrency(
+                    enrollmentDrafts.reduce((acc, d) => {
+                      const base = getDraftMonthlyFee(d);
+                      const pct = d.hasRecurringDiscount
+                        ? Math.min(100, Math.max(0, parseFloat(d.recurringDiscountPercent.replace(',', '.')) || 0))
+                        : 0;
+                      return acc + computeDiscountedValue(base, pct).discountedFee;
+                    }, 0)
+                  );
 
-                    {/* Dias na semana */}
-                    <div>
-                      <label className="text-zinc-700 font-semibold block mb-1">
-                        Dias na Semana Escolhidos ({selectedDays.length} selecionados)
-                      </label>
-                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-                        {availableWeekDays.map((day) => {
-                          const isSelected = selectedDays.includes(day);
-                          const dayNum = DAY_NAME_TO_NUMBER[day];
-                          const dayCfg = effectiveInstructorSchedule.find(d => d.dayOfWeek === dayNum);
-                          const isDayOpen = dayCfg?.enabled ?? true;
+                  return (
+                    <div className="space-y-3">
+                      {/* Seletor em abas para múltiplas matrículas */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {enrollmentDrafts.map((draft, idx) => {
+                          const mod = modalities.find(m => m.id === draft.modalityId);
+                          const isSelectedTab = idx === safeActiveIndex;
+                          const draftBaseFee = getDraftMonthlyFee(draft);
+                          const draftPct = draft.hasRecurringDiscount
+                            ? Math.min(100, Math.max(0, parseFloat(draft.recurringDiscountPercent.replace(',', '.')) || 0))
+                            : 0;
+                          const draftFinalFee = computeDiscountedValue(draftBaseFee, draftPct).discountedFee;
+
                           return (
-                            <button
-                              key={day}
-                              type="button"
-                              disabled={!isDayOpen && !isSelected}
-                              onClick={() => toggleDay(day)}
-                              title={
-                                isDayOpen && dayCfg
-                                  ? `${day}: ${dayCfg.startTime} às ${dayCfg.endTime}`
-                                  : `${day}: Fechado em 3. Agenda`
-                              }
-                              className={`py-1.5 text-center rounded-lg border font-medium text-[11px] transition-colors ${
-                                isSelected
-                                  ? 'bg-teal-700 text-white border-teal-700 font-bold'
-                                  : !isDayOpen
-                                  ? 'bg-zinc-100 border-zinc-200 text-zinc-400 cursor-not-allowed line-through'
-                                  : 'bg-white border-zinc-200 text-zinc-700 hover:bg-zinc-50'
+                            <div
+                              key={draft.id || idx}
+                              onClick={() => setActiveDraftIndex(idx)}
+                              role="button"
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setActiveDraftIndex(idx);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
+                                isSelectedTab
+                                  ? 'bg-teal-700 text-white border-teal-700 shadow-2xs'
+                                  : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50'
                               }`}
                             >
-                              {day.slice(0, 3)}
-                            </button>
+                              <Layers className="w-3 h-3 shrink-0" />
+                              <span>
+                                #{idx + 1} {mod?.name || 'Modalidade'}
+                              </span>
+                              {canViewFinancialInfo && (
+                                <span
+                                  className={`font-mono text-[10px] px-1 rounded ${
+                                    isSelectedTab ? 'bg-teal-800 text-teal-100' : 'bg-zinc-100 text-zinc-700'
+                                  }`}
+                                >
+                                  R$ {draftFinalFee.toFixed(0)}
+                                </span>
+                              )}
+                              {enrollmentDrafts.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleRemoveDraftTab(idx);
+                                  }}
+                                  className={`ml-0.5 p-0.5 rounded hover:bg-rose-500 hover:text-white transition-colors ${
+                                    isSelectedTab ? 'text-teal-200' : 'text-zinc-400'
+                                  }`}
+                                  title="Remover esta modalidade do cadastro"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
                           );
                         })}
                       </div>
-                      {scheduleInfo.disabledSelectedDays.length > 0 && (
-                        <p className="text-[10px] text-amber-700 font-medium mt-1">
-                          Atenção: {scheduleInfo.disabledSelectedDays.join(', ')} está desabilitado(a) em 3. Agenda para o professor padrão.
-                        </p>
-                      )}
-                    </div>
 
-                    <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewFinancialInfo ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-3`}>
-                      <div>
-                        <label className="text-zinc-700 font-semibold block mb-1">
-                          Data de Início *
-                        </label>
-                        <input
-                          type="date"
-                          required
-                          value={startDate}
-                          onChange={(e) => setStartDate(e.target.value)}
-                          className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono focus:outline-none focus:ring-1 focus:ring-teal-600"
-                        />
-                        <span className="text-[10px] text-teal-800 block mt-1 leading-tight">
-                          Corte para entrada na 3. Agenda
-                        </span>
-                      </div>
-
-                      <div>
-                        <label className="text-zinc-700 font-semibold block mb-1">
-                          Horário Padrão *
-                        </label>
-                        <select
-                          value={scheduleTime}
-                          onChange={(e) => handleDefaultTimeChange(e.target.value)}
-                          disabled={scheduleInfo.slots.length === 0 && !scheduleTime}
-                          className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono focus:outline-none focus:ring-1 focus:ring-teal-600"
-                        >
-                          {scheduleInfo.slots.length === 0 ? (
-                            <option value={scheduleTime || ''}>
-                              {scheduleTime ? `${scheduleTime} (sem grade ativa)` : 'Sem horários em 3. Agenda'}
-                            </option>
-                          ) : (
-                            <>
-                              {scheduleTime && !scheduleInfo.slots.includes(scheduleTime) && (
-                                <option value={scheduleTime}>
-                                  {scheduleTime} (fora da grade atual)
-                                </option>
-                              )}
-                              {scheduleInfo.slots.map(t => (
-                                <option key={t} value={t}>{t}</option>
-                              ))}
-                            </>
-                          )}
-                        </select>
-                        <span className="text-[10px] text-teal-800 block mt-1 leading-tight">
-                          {scheduleInfo.isInstructorCustom ? 'Grade do professor: ' : 'Grade 3. Agenda: '}
-                          {scheduleInfo.windowSummary}
-                        </span>
-                      </div>
-
-                      {canViewFinancialInfo && (
-                        <>
+                      {/* Resumo consolidado quando houver 2 ou mais modalidades */}
+                      {canViewFinancialInfo && enrollmentDrafts.length > 1 && (
+                        <div className="p-3 rounded-xl bg-indigo-50/80 border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                           <div>
-                            <label className="text-zinc-700 font-semibold block mb-1">
-                              Dia de Vencimento *
-                            </label>
-                            <input
-                              type="number"
-                              min={1}
-                              max={31}
-                              required
-                              value={dueDayInput}
-                              onChange={(e) => setDueDayInput(e.target.value)}
-                              onBlur={() => {
-                                const parsed = parseInt(dueDayInput, 10);
-                                if (isNaN(parsed) || parsed < 1) setDueDayInput('1');
-                                else if (parsed > 31) setDueDayInput('31');
-                              }}
-                              placeholder="Ex: 10"
-                              className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono font-bold focus:outline-none focus:ring-1 focus:ring-teal-600"
-                            />
-                            <span className="text-[10px] text-zinc-500 block mt-1">
-                              Edição manual livre (dia 1 a 31)
+                            <span className="font-bold text-indigo-950 block">
+                              Recebível Consolidado ({enrollmentDrafts.length} modalidades no mesmo aluno)
+                            </span>
+                            <span className="text-[10px] text-indigo-800 block mt-0.5">
+                              {enrollmentDrafts
+                                .map((d) => {
+                                  const m = modalities.find(mod => mod.id === d.modalityId);
+                                  const base = getDraftMonthlyFee(d);
+                                  const pct = d.hasRecurringDiscount
+                                    ? Math.min(100, Math.max(0, parseFloat(d.recurringDiscountPercent.replace(',', '.')) || 0))
+                                    : 0;
+                                  const net = computeDiscountedValue(base, pct).discountedFee;
+                                  return `${m?.name || 'Modalidade'}: R$ ${net.toFixed(2)}`;
+                                })
+                                .join(' + ')}
                             </span>
                           </div>
+                          <div className="text-right shrink-0">
+                            {consolidatedOriginalTotal > consolidatedDiscountedTotal && (
+                              <span className="text-[10px] line-through font-mono text-indigo-500 block">
+                                Orig.: R$ {consolidatedOriginalTotal.toFixed(2)}
+                              </span>
+                            )}
+                            <span className="text-sm font-mono font-extrabold text-indigo-950">
+                              Total: R$ {consolidatedDiscountedTotal.toFixed(2)} / mês
+                            </span>
+                          </div>
+                        </div>
+                      )}
 
+                      <div className="p-4 rounded-xl bg-teal-50/40 border border-teal-200/60 space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="text-zinc-700 font-semibold block mb-1">
-                              Status Financeiro Inicial
+                              Tipo de Modalidade Cadastrada *
                             </label>
                             <select
-                              value={paymentStatus}
-                              onChange={(e) => setPaymentStatus(e.target.value as 'em_dia' | 'pendente' | 'atrasado')}
-                              className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 focus:outline-none focus:ring-1 focus:ring-teal-600 font-medium"
+                              value={activeDraft.modalityId}
+                              onChange={(e) => {
+                                const modId = e.target.value;
+                                const mod = modalities.find(m => m.id === modId);
+                                updateActiveDraft((prev) => ({
+                                  ...prev,
+                                  modalityId: modId,
+                                  daysPerWeek:
+                                    mod && mod.daysPerWeek > 0 ? mod.daysPerWeek : prev.daysPerWeek,
+                                  customMonthlyFee: mod?.price,
+                                }));
+                              }}
+                              className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:outline-none focus:ring-1 focus:ring-teal-600"
                             >
-                              <option value="pendente">A Vencer / Aguardando Pagamento</option>
-                              <option value="em_dia">Em Dia (Já Pago)</option>
-                              <option value="atrasado">Em Atraso / Vencido</option>
+                              {sortModalities(modalities, 'type_alpha').map((mod) => (
+                                <option key={mod.id} value={mod.id}>
+                                  {mod.name}
+                                  {canViewFinancialInfo ? ` - R$ ${mod.price.toFixed(2)}` : ''}{' '}
+                                  {mod.billingType === 'pacote' ? `(Pacote: ${mod.packageClasses || 10} aulas)` : mod.billingType === 'reposicao' ? '(Reposição)' : ''}
+                                </option>
+                              ))}
                             </select>
-                            {(() => {
-                              const previewDueIso = getCycleDueDateIso(getParsedDueDay(), startDate);
-                              const todayIso = toLocalIsoDate(new Date());
-                              const dueFormatted = previewDueIso.split('-').reverse().join('/');
-                              if (paymentStatus === 'em_dia') {
-                                return (
-                                  <span className="text-[10px] text-emerald-700 block mt-1 leading-tight">
-                                    Mensalidade será marcada como <strong>Paga</strong>.
-                                  </span>
-                                );
-                              }
-                              if (todayIso > previewDueIso) {
-                                return (
-                                  <span className="text-[10px] text-rose-700 block mt-1 leading-tight">
-                                    Venc. {dueFormatted} já passou de Hoje — entrará como <strong>Vencido</strong> em 4.2 Contas a Receber.
-                                  </span>
-                                );
-                              }
-                              return (
-                                <span className="text-[10px] text-amber-800 block mt-1 leading-tight">
-                                  Venc. {dueFormatted} (&ge; Hoje) — ficará como <strong>A Vencer</strong> em 4.2 Contas a Receber até passar a data.
-                                </span>
-                              );
-                            })()}
                           </div>
-                        </>
-                      )}
-                    </div>
 
-                    {/* Desconto Recorrente na Matrícula (Indicação / Família / Etc.) */}
-                    {canViewFinancialInfo && (() => {
-                      const chosenMod = modalities.find(m => m.id === selectedModalityId);
-                      const originalModalFee = chosenMod?.price || 380;
-                      const parsedPct = hasRecurringDiscount
-                        ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
-                        : 0;
-                      const pricing = computeDiscountedValue(originalModalFee, parsedPct);
-
-                      return (
-                        <div className="p-3 rounded-xl bg-white border border-amber-200/90 space-y-2.5">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <label className="flex items-center gap-2 cursor-pointer select-none">
-                              <input
-                                type="checkbox"
-                                checked={hasRecurringDiscount}
-                                onChange={(e) => {
-                                  const checked = e.target.checked;
-                                  setHasRecurringDiscount(checked);
-                                  if (checked) {
-                                    const currentVal = parseFloat(recurringDiscountPercent.replace(',', '.'));
-                                    if (isNaN(currentVal) || currentVal <= 0) {
-                                      setRecurringDiscountPercent('5');
-                                    }
-                                    if (!recurringDiscountReason.trim()) {
-                                      setRecurringDiscountReason('Indicação / Matrícula em Família');
-                                    }
-                                  }
-                                }}
-                                className="w-4 h-4 accent-amber-600 rounded"
-                              />
-                              <span className="font-bold text-zinc-900 flex items-center gap-1.5">
-                                <Percent className="w-3.5 h-3.5 text-amber-600" />
-                                <span>Aplicar Desconto Recorrente na Mensalidade</span>
-                              </span>
+                          <div>
+                            <label className="text-zinc-700 font-semibold block mb-1">
+                              Professor Padrão *
                             </label>
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 self-start sm:self-center">
-                              Indicação / Matrícula em Família (Padrão 5%)
-                            </span>
+                            <select
+                              value={activeDraft.instructorId}
+                              onChange={(e) =>
+                                changeDraftDefaultInstructor(updateActiveDraft, e.target.value)
+                              }
+                              className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:outline-none focus:ring-1 focus:ring-teal-600"
+                            >
+                              {instructors.map((inst) => (
+                                <option key={inst.id} value={inst.id}>
+                                  {inst.name} ({inst.councilNumber})
+                                  {canViewFinancialInfo ? ` - Com.: ${inst.commissionPercentage}%` : ''}
+                                </option>
+                              ))}
+                            </select>
                           </div>
+                        </div>
 
-                          {hasRecurringDiscount && (
-                            <div className="space-y-2.5 pt-2 border-t border-amber-100">
-                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
-                                <div className="sm:col-span-4">
-                                  <label className="text-zinc-700 font-semibold block mb-1">
-                                    Percentual de Desconto (%) *
-                                  </label>
-                                  <div className="relative">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={100}
-                                      step="0.5"
-                                      value={recurringDiscountPercent}
-                                      onChange={(e) => setRecurringDiscountPercent(e.target.value)}
-                                      onBlur={() => {
-                                        const parsed = parseFloat(recurringDiscountPercent.replace(',', '.'));
-                                        if (isNaN(parsed) || parsed < 0) setRecurringDiscountPercent('0');
-                                        else if (parsed > 100) setRecurringDiscountPercent('100');
-                                      }}
-                                      className="w-full bg-amber-50/50 border border-amber-300 rounded-lg p-2 pr-7 text-zinc-900 font-mono font-bold focus:bg-white focus:outline-none focus:ring-1 focus:ring-amber-600"
-                                      placeholder="5"
-                                    />
-                                    <span className="absolute right-2.5 top-2 text-amber-700 font-bold">%</span>
-                                  </div>
-                                  <div className="flex flex-wrap gap-1 mt-1.5">
-                                    {[5, 10, 15, 20].map((pctOption) => (
-                                      <button
-                                        key={pctOption}
-                                        type="button"
-                                        onClick={() => setRecurringDiscountPercent(String(pctOption))}
-                                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-colors ${
-                                          parsedPct === pctOption
-                                            ? 'bg-amber-600 text-white border-amber-600'
-                                            : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-amber-50'
-                                        }`}
-                                      >
-                                        {pctOption}%
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-
-                                <div className="sm:col-span-8">
-                                  <label className="text-zinc-700 font-semibold block mb-1">
-                                    Motivo / Origem do Desconto
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={recurringDiscountReason}
-                                    onChange={(e) => setRecurringDiscountReason(e.target.value)}
-                                    placeholder="Ex: Indicação de aluno, Matrícula em Família, Convênio..."
-                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-amber-600"
-                                  />
-                                  <div className="flex flex-wrap gap-1 mt-1.5">
-                                    {['Indicação', 'Matrícula em Família', 'Plano Anual / Fidelidade'].map((tag) => (
-                                      <button
-                                        key={tag}
-                                        type="button"
-                                        onClick={() => setRecurringDiscountReason(tag)}
-                                        className={`px-2 py-0.5 rounded text-[10px] border transition-colors ${
-                                          recurringDiscountReason === tag
-                                            ? 'bg-zinc-900 text-white border-zinc-900 font-semibold'
-                                            : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-100'
-                                        }`}
-                                      >
-                                        {tag}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-                                <div>
-                                  <span className="text-[10px] text-zinc-500 block">Valor Original da Modalidade</span>
-                                  <span className="font-mono font-bold text-zinc-700 line-through">
-                                    R$ {pricing.originalFee.toFixed(2)}
-                                  </span>
-                                </div>
-                                <div>
-                                  <span className="text-[10px] text-amber-800 block">
-                                    Desconto Recorrente ({pricing.discountPercent}%)
-                                  </span>
-                                  <span className="font-mono font-bold text-amber-800">
-                                    - R$ {pricing.discountAmount.toFixed(2)} / mês
-                                  </span>
-                                </div>
-                                <div>
-                                  <span className="text-[10px] text-teal-800 font-semibold block">
-                                    Mensalidade c/ Desconto (4.2 Receber)
-                                  </span>
-                                  <span className="font-mono font-extrabold text-sm text-teal-900">
-                                    R$ {pricing.discountedFee.toFixed(2)}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <p className="text-[10px] text-teal-900 leading-tight">
-                                <strong>Importante:</strong> Este desconto vale para todas as cobranças futuras em <strong>4.2 Contas a Receber</strong>. Para a comissão do(s) professor(es), o sistema sempre calcula sobre o valor integral da modalidade (<strong>R$ {pricing.originalFee.toFixed(2)}</strong>).
-                              </p>
-                            </div>
+                        {/* Dias na semana */}
+                        <div>
+                          <label className="text-zinc-700 font-semibold block mb-1">
+                            Dias na Semana Escolhidos ({activeDraft.selectedDays.length} selecionados)
+                          </label>
+                          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                            {activeWeekDays.map((day) => {
+                              const isSelected = activeDraft.selectedDays.includes(day);
+                              const dayNum = DAY_NAME_TO_NUMBER[day];
+                              const dayCfg = activeEffectiveSchedule.find(d => d.dayOfWeek === dayNum);
+                              const isDayOpen = dayCfg?.enabled ?? true;
+                              return (
+                                <button
+                                  key={day}
+                                  type="button"
+                                  disabled={!isDayOpen && !isSelected}
+                                  onClick={() => toggleDraftDay(activeDraft, updateActiveDraft, day)}
+                                  title={
+                                    isDayOpen && dayCfg
+                                      ? `${day}: ${dayCfg.startTime} às ${dayCfg.endTime}`
+                                      : `${day}: Fechado em 3. Agenda`
+                                  }
+                                  className={`py-1.5 text-center rounded-lg border font-medium text-[11px] transition-colors ${
+                                    isSelected
+                                      ? 'bg-teal-700 text-white border-teal-700 font-bold'
+                                      : !isDayOpen
+                                      ? 'bg-zinc-100 border-zinc-200 text-zinc-400 cursor-not-allowed line-through'
+                                      : 'bg-white border-zinc-200 text-zinc-700 hover:bg-zinc-50'
+                                  }`}
+                                >
+                                  {day.slice(0, 3)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {activeScheduleInfo.disabledSelectedDays.length > 0 && (
+                            <p className="text-[10px] text-amber-700 font-medium mt-1">
+                              Atenção: {activeScheduleInfo.disabledSelectedDays.join(', ')} está desabilitado(a) em 3. Agenda para o professor padrão.
+                            </p>
                           )}
                         </div>
-                      );
-                    })()}
 
-                    {/* Personalização por Dia: Horários e Professores distintos */}
-                    {scheduleSlots.length > 0 && (
-                      <div className="p-3 rounded-xl bg-white border border-teal-200/80 space-y-2.5">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1.5 border-b border-zinc-100">
+                        <div className={`grid grid-cols-1 sm:grid-cols-2 ${canViewFinancialInfo ? 'lg:grid-cols-4' : 'lg:grid-cols-2'} gap-3`}>
                           <div>
-                            <span className="text-[11px] font-bold text-zinc-900 flex items-center gap-1.5">
-                              <Clock className="w-3.5 h-3.5 text-teal-700" />
-                              <span>Horário e Professor por Dia da Semana</span>
-                            </span>
-                            <span className="text-[10px] text-zinc-500 block">
-                              Ajuste cada dia individualmente se o aluno fizer aulas em horários ou com professores diferentes
+                            <label className="text-zinc-700 font-semibold block mb-1">
+                              Data de Início *
+                            </label>
+                            <input
+                              type="date"
+                              required
+                              value={activeDraft.startDate}
+                              onChange={(e) =>
+                                updateActiveDraft(prev => ({ ...prev, startDate: e.target.value }))
+                              }
+                              className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono focus:outline-none focus:ring-1 focus:ring-teal-600"
+                            />
+                            <span className="text-[10px] text-teal-800 block mt-1 leading-tight">
+                              Corte para entrada na 3. Agenda
                             </span>
                           </div>
-                          <button
-                            type="button"
-                            onClick={handleApplyDefaultToAllDays}
-                            className="px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-semibold text-[10px] shrink-0 self-start sm:self-center transition-colors"
-                          >
-                            Aplicar padrão a todos
-                          </button>
-                        </div>
 
-                        <div className="space-y-2">
-                          {scheduleSlots.map((slot) => {
-                            const dayNum = DAY_NAME_TO_NUMBER[slot.day];
-                            const slotInstSchedule = getEffectiveScheduleForInstructor(
-                              operatingConfig,
-                              slot.instructorId
-                            );
-                            const dayCfg = slotInstSchedule.find(d => d.dayOfWeek === dayNum);
-                            const dayAvailableSlots =
-                              dayNum !== undefined ? getSlotsForDay(slotInstSchedule, dayNum) : [];
-                            const isClosedForSlotInst = dayCfg && !dayCfg.enabled;
+                          <div>
+                            <label className="text-zinc-700 font-semibold block mb-1">
+                              Horário Padrão *
+                            </label>
+                            <select
+                              value={activeDraft.scheduleTime}
+                              onChange={(e) => changeDraftDefaultTime(updateActiveDraft, e.target.value)}
+                              disabled={activeScheduleInfo.slots.length === 0 && !activeDraft.scheduleTime}
+                              className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono focus:outline-none focus:ring-1 focus:ring-teal-600"
+                            >
+                              {activeScheduleInfo.slots.length === 0 ? (
+                                <option value={activeDraft.scheduleTime || ''}>
+                                  {activeDraft.scheduleTime ? `${activeDraft.scheduleTime} (sem grade ativa)` : 'Sem horários em 3. Agenda'}
+                                </option>
+                              ) : (
+                                <>
+                                  {activeDraft.scheduleTime && !activeScheduleInfo.slots.includes(activeDraft.scheduleTime) && (
+                                    <option value={activeDraft.scheduleTime}>
+                                      {activeDraft.scheduleTime} (fora da grade atual)
+                                    </option>
+                                  )}
+                                  {activeScheduleInfo.slots.map(t => (
+                                    <option key={t} value={t}>{t}</option>
+                                  ))}
+                                </>
+                              )}
+                            </select>
+                            <span className="text-[10px] text-teal-800 block mt-1 leading-tight">
+                              {activeScheduleInfo.isInstructorCustom ? 'Grade do professor: ' : 'Grade 3. Agenda: '}
+                              {activeScheduleInfo.windowSummary}
+                            </span>
+                          </div>
 
-                            return (
-                              <div
-                                key={slot.day}
-                                className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 rounded-lg bg-zinc-50/80 border border-zinc-200/70"
-                              >
-                                <div className="sm:col-span-3 flex items-center justify-between sm:block">
-                                  <span className="inline-block px-2 py-0.5 rounded bg-teal-100 text-teal-900 font-bold text-[11px]">
-                                    {slot.day}
-                                  </span>
-                                  {isClosedForSlotInst ? (
-                                    <span className="text-[10px] text-amber-700 font-medium block mt-0.5">
-                                      Fechado para este prof.
-                                    </span>
-                                  ) : dayCfg ? (
-                                    <span className="text-[10px] text-zinc-400 font-mono block mt-0.5">
-                                      {dayCfg.startTime}–{dayCfg.endTime}
-                                    </span>
-                                  ) : null}
-                                </div>
-
-                                <div className="sm:col-span-3">
-                                  <label className="text-[10px] text-zinc-500 font-medium block mb-0.5">
-                                    Horário
-                                  </label>
-                                  <select
-                                    value={slot.time}
-                                    onChange={(e) => handleSlotTimeChange(slot.day, e.target.value)}
-                                    className="w-full bg-white border border-zinc-200 rounded-lg px-2 py-1.5 text-zinc-900 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-teal-600"
-                                  >
-                                    {dayAvailableSlots.length === 0 ? (
-                                      <option value={slot.time || '08:00'}>
-                                        {slot.time || '08:00'}
-                                      </option>
-                                    ) : (
-                                      <>
-                                        {slot.time && !dayAvailableSlots.includes(slot.time) && (
-                                          <option value={slot.time}>{slot.time}</option>
-                                        )}
-                                        {dayAvailableSlots.map((t) => (
-                                          <option key={t} value={t}>{t}</option>
-                                        ))}
-                                      </>
-                                    )}
-                                  </select>
-                                </div>
-
-                                <div className="sm:col-span-6">
-                                  <label className="text-[10px] text-zinc-500 font-medium block mb-0.5">
-                                    Professor neste dia
-                                  </label>
-                                  <select
-                                    value={slot.instructorId}
-                                    onChange={(e) => handleSlotInstructorChange(slot.day, e.target.value)}
-                                    className="w-full bg-white border border-zinc-200 rounded-lg px-2 py-1.5 text-zinc-900 font-medium text-[11px] focus:outline-none focus:ring-1 focus:ring-teal-600"
-                                  >
-                                    {instructors.map((inst) => (
-                                      <option key={inst.id} value={inst.id}>
-                                        {inst.name}
-                                        {canViewFinancialInfo ? ` (${inst.commissionPercentage}%)` : ''}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
+                          {canViewFinancialInfo && (
+                            <>
+                              <div>
+                                <label className="text-zinc-700 font-semibold block mb-1">
+                                  Dia de Vencimento *
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={31}
+                                  required
+                                  value={activeDraft.dueDayInput}
+                                  onChange={(e) =>
+                                    updateActiveDraft(prev => ({ ...prev, dueDayInput: e.target.value }))
+                                  }
+                                  onBlur={() => {
+                                    const parsed = parseInt(activeDraft.dueDayInput, 10);
+                                    const clamped = isNaN(parsed) || parsed < 1 ? '1' : parsed > 31 ? '31' : String(parsed);
+                                    updateActiveDraft(prev => ({ ...prev, dueDayInput: clamped }));
+                                  }}
+                                  placeholder="Ex: 10"
+                                  className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono font-bold focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                />
+                                <span className="text-[10px] text-zinc-500 block mt-1">
+                                  Edição manual livre (dia 1 a 31)
+                                </span>
                               </div>
-                            );
-                          })}
-                        </div>
 
-                        {(() => {
-                          const shares = getEnrollmentInstructorShares({ scheduleSlots } as Enrollment);
-                          if (shares.length <= 1) return null;
-                          const chosenMod = modalities.find(m => m.id === selectedModalityId);
-                          const baseFee = chosenMod?.price || 380;
-                          return (
-                            <div className="p-2.5 rounded-lg bg-purple-50/80 border border-purple-200 space-y-1.5">
-                              <div className="flex items-center justify-between text-[11px] font-bold text-purple-950">
-                                <span>Rateio Automático entre Professores ({shares.length} vinculados)</span>
-                                {canViewFinancialInfo && (
-                                  <span className="font-mono text-purple-800">
-                                    Base integral: R$ {baseFee.toFixed(2)}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="space-y-1">
-                                {shares.map((sh) => {
-                                  const instObj = instructors.find(i => i.id === sh.instructorId);
-                                  const commPct = instObj?.commissionPercentage ?? 40;
-                                  const propFee = Math.round(baseFee * sh.share * 100) / 100;
-                                  const propComm = Math.round(((propFee * commPct) / 100) * 100) / 100;
-                                  const daysDesc = sh.slots.map(s => `${s.day.slice(0, 3)} ${s.time}`).join(', ');
-                                  return (
-                                    <div
-                                      key={sh.instructorId || sh.instructorName}
-                                      className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-purple-900 bg-white/80 px-2 py-1 rounded border border-purple-200/70"
-                                    >
-                                      <span>
-                                        <strong>{sh.instructorName}</strong> · {daysDesc} ({sh.slotCount}/{sh.totalSlots} aulas)
-                                      </span>
-                                      {canViewFinancialInfo && (
-                                        <span className="font-mono font-bold text-purple-950">
-                                          {Math.round(sh.share * 100)}% (R$ {propFee.toFixed(2)}) × {commPct}% = R$ {propComm.toFixed(2)}
-                                        </span>
-                                      )}
-                                    </div>
+                              <div>
+                                <label className="text-zinc-700 font-semibold block mb-1">
+                                  Status Financeiro
+                                </label>
+                                <select
+                                  value={activeDraft.paymentStatus}
+                                  onChange={(e) =>
+                                    updateActiveDraft(prev => ({
+                                      ...prev,
+                                      paymentStatus: e.target.value as 'em_dia' | 'pendente' | 'atrasado',
+                                    }))
+                                  }
+                                  className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 focus:outline-none focus:ring-1 focus:ring-teal-600 font-medium"
+                                >
+                                  <option value="pendente">A Vencer / Aguardando Pagamento</option>
+                                  <option value="em_dia">Em Dia (Já Pago)</option>
+                                  <option value="atrasado">Em Atraso / Vencido</option>
+                                </select>
+                                {(() => {
+                                  const previewDueIso = getCycleDueDateIso(
+                                    parseDraftDueDay(activeDraft.dueDayInput),
+                                    activeDraft.startDate
                                   );
-                                })}
+                                  const todayIso = toLocalIsoDate(new Date());
+                                  const dueFormatted = previewDueIso.split('-').reverse().join('/');
+                                  if (activeDraft.paymentStatus === 'em_dia') {
+                                    return (
+                                      <span className="text-[10px] text-emerald-700 block mt-1 leading-tight">
+                                        Esta modalidade será marcada como <strong>Paga</strong>.
+                                      </span>
+                                    );
+                                  }
+                                  if (todayIso > previewDueIso) {
+                                    return (
+                                      <span className="text-[10px] text-rose-700 block mt-1 leading-tight">
+                                        Venc. {dueFormatted} já passou de Hoje — entrará como <strong>Vencido</strong> em 4.2 Contas a Receber.
+                                      </span>
+                                    );
+                                  }
+                                  return (
+                                    <span className="text-[10px] text-amber-800 block mt-1 leading-tight">
+                                      Venc. {dueFormatted} (&ge; Hoje) — ficará como <strong>A Vencer</strong> em 4.2 Contas a Receber até passar a data.
+                                    </span>
+                                  );
+                                })()}
                               </div>
+                            </>
+                          )}
+                        </div>
+
+                        {/* Desconto Recorrente na Matrícula */}
+                        {canViewFinancialInfo && (() => {
+                          const originalModalFee = getDraftMonthlyFee(activeDraft);
+                          const parsedPct = activeDraft.hasRecurringDiscount
+                            ? Math.min(
+                                100,
+                                Math.max(0, parseFloat(activeDraft.recurringDiscountPercent.replace(',', '.')) || 0)
+                              )
+                            : 0;
+                          const pricing = computeDiscountedValue(originalModalFee, parsedPct);
+
+                          return (
+                            <div className="p-3 rounded-xl bg-white border border-amber-200/90 space-y-2.5">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <label className="flex items-center gap-2 cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={activeDraft.hasRecurringDiscount}
+                                    onChange={(e) => {
+                                      const checked = e.target.checked;
+                                      updateActiveDraft((prev) => {
+                                        const currentVal = parseFloat(
+                                          prev.recurringDiscountPercent.replace(',', '.')
+                                        );
+                                        return {
+                                          ...prev,
+                                          hasRecurringDiscount: checked,
+                                          recurringDiscountPercent:
+                                            checked && (isNaN(currentVal) || currentVal <= 0)
+                                              ? '5'
+                                              : prev.recurringDiscountPercent,
+                                          recurringDiscountReason:
+                                            checked && !prev.recurringDiscountReason.trim()
+                                              ? 'Indicação / Matrícula em Família'
+                                              : prev.recurringDiscountReason,
+                                        };
+                                      });
+                                    }}
+                                    className="w-4 h-4 accent-amber-600 rounded"
+                                  />
+                                  <span className="font-bold text-zinc-900 flex items-center gap-1.5">
+                                    <Percent className="w-3.5 h-3.5 text-amber-600" />
+                                    <span>Aplicar Desconto Recorrente nesta Modalidade</span>
+                                  </span>
+                                </label>
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200/80 self-start sm:self-center">
+                                  Indicação / Matrícula em Família (Padrão 5%)
+                                </span>
+                              </div>
+
+                              {activeDraft.hasRecurringDiscount && (
+                                <div className="space-y-2.5 pt-2 border-t border-amber-100">
+                                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                                    <div className="sm:col-span-4">
+                                      <label className="text-zinc-700 font-semibold block mb-1">
+                                        Percentual de Desconto (%) *
+                                      </label>
+                                      <div className="relative">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={100}
+                                          step="0.5"
+                                          value={activeDraft.recurringDiscountPercent}
+                                          onChange={(e) =>
+                                            updateActiveDraft(prev => ({
+                                              ...prev,
+                                              recurringDiscountPercent: e.target.value,
+                                            }))
+                                          }
+                                          onBlur={() => {
+                                            const parsed = parseFloat(
+                                              activeDraft.recurringDiscountPercent.replace(',', '.')
+                                            );
+                                            const clamped =
+                                              isNaN(parsed) || parsed < 0
+                                                ? '0'
+                                                : parsed > 100
+                                                ? '100'
+                                                : String(parsed);
+                                            updateActiveDraft(prev => ({
+                                              ...prev,
+                                              recurringDiscountPercent: clamped,
+                                            }));
+                                          }}
+                                          className="w-full bg-amber-50/50 border border-amber-300 rounded-lg p-2 pr-7 text-zinc-900 font-mono font-bold focus:bg-white focus:outline-none focus:ring-1 focus:ring-amber-600"
+                                          placeholder="5"
+                                        />
+                                        <span className="absolute right-2.5 top-2 text-amber-700 font-bold">%</span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1 mt-1.5">
+                                        {[5, 10, 15, 20].map((pctOption) => (
+                                          <button
+                                            key={pctOption}
+                                            type="button"
+                                            onClick={() =>
+                                              updateActiveDraft(prev => ({
+                                                ...prev,
+                                                recurringDiscountPercent: String(pctOption),
+                                              }))
+                                            }
+                                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border transition-colors ${
+                                              parsedPct === pctOption
+                                                ? 'bg-amber-600 text-white border-amber-600'
+                                                : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-amber-50'
+                                            }`}
+                                          >
+                                            {pctOption}%
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+
+                                    <div className="sm:col-span-8">
+                                      <label className="text-zinc-700 font-semibold block mb-1">
+                                        Motivo / Origem do Desconto
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={activeDraft.recurringDiscountReason}
+                                        onChange={(e) =>
+                                          updateActiveDraft(prev => ({
+                                            ...prev,
+                                            recurringDiscountReason: e.target.value,
+                                          }))
+                                        }
+                                        placeholder="Ex: Indicação de aluno, Matrícula em Família, Convênio..."
+                                        className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-amber-600"
+                                      />
+                                      <div className="flex flex-wrap gap-1 mt-1.5">
+                                        {['Indicação', 'Matrícula em Família', 'Plano Anual / Fidelidade'].map((tag) => (
+                                          <button
+                                            key={tag}
+                                            type="button"
+                                            onClick={() =>
+                                              updateActiveDraft(prev => ({
+                                                ...prev,
+                                                recurringDiscountReason: tag,
+                                              }))
+                                            }
+                                            className={`px-2 py-0.5 rounded text-[10px] border transition-colors ${
+                                              activeDraft.recurringDiscountReason === tag
+                                                ? 'bg-zinc-900 text-white border-zinc-900 font-semibold'
+                                                : 'bg-zinc-50 text-zinc-600 border-zinc-200 hover:bg-zinc-100'
+                                            }`}
+                                          >
+                                            {tag}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+
+                                  <div className="p-2.5 rounded-lg bg-amber-50/70 border border-amber-200 grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                                    <div>
+                                      <span className="text-[10px] text-zinc-500 block">Valor Original da Modalidade</span>
+                                      <span className="font-mono font-bold text-zinc-700 line-through">
+                                        R$ {pricing.originalFee.toFixed(2)}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] text-amber-800 block">
+                                        Desconto Recorrente ({pricing.discountPercent}%)
+                                      </span>
+                                      <span className="font-mono font-bold text-amber-800">
+                                        - R$ {pricing.discountAmount.toFixed(2)} / mês
+                                      </span>
+                                    </div>
+                                    <div>
+                                      <span className="text-[10px] text-teal-800 font-semibold block">
+                                        Mensalidade c/ Desconto (4.2 Receber)
+                                      </span>
+                                      <span className="font-mono font-extrabold text-sm text-teal-900">
+                                        R$ {pricing.discountedFee.toFixed(2)}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <p className="text-[10px] text-teal-900 leading-tight">
+                                    <strong>Importante:</strong> Este desconto vale para todas as cobranças futuras em <strong>4.2 Contas a Receber</strong>. Para a comissão do(s) professor(es), o sistema sempre calcula sobre o valor integral da modalidade (<strong>R$ {pricing.originalFee.toFixed(2)}</strong>).
+                                  </p>
+                                </div>
+                              )}
                             </div>
                           );
                         })()}
+
+                        {/* Personalização por Dia: Horários e Professores distintos */}
+                        {activeDraft.scheduleSlots.length > 0 && (
+                          <div className="p-3 rounded-xl bg-white border border-teal-200/80 space-y-2.5">
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1.5 border-b border-zinc-100">
+                              <div>
+                                <span className="text-[11px] font-bold text-zinc-900 flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 text-teal-700" />
+                                  <span>Horário e Professor por Dia da Semana</span>
+                                </span>
+                                <span className="text-[10px] text-zinc-500 block">
+                                  Ajuste cada dia individualmente se o aluno fizer aulas em horários ou com professores diferentes
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => applyDraftDefaultToAllDays(updateActiveDraft)}
+                                className="px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 font-semibold text-[10px] shrink-0 self-start sm:self-center transition-colors"
+                              >
+                                Aplicar padrão a todos
+                              </button>
+                            </div>
+
+                            <div className="space-y-2">
+                              {activeDraft.scheduleSlots.map((slot) => {
+                                const dayNum = DAY_NAME_TO_NUMBER[slot.day];
+                                const slotInstSchedule = getEffectiveScheduleForInstructor(
+                                  operatingConfig,
+                                  slot.instructorId
+                                );
+                                const dayCfg = slotInstSchedule.find(d => d.dayOfWeek === dayNum);
+                                const dayAvailableSlots =
+                                  dayNum !== undefined ? getSlotsForDay(slotInstSchedule, dayNum) : [];
+                                const isClosedForSlotInst = dayCfg && !dayCfg.enabled;
+
+                                return (
+                                  <div
+                                    key={slot.day}
+                                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center p-2 rounded-lg bg-zinc-50/80 border border-zinc-200/70"
+                                  >
+                                    <div className="sm:col-span-3 flex items-center justify-between sm:block">
+                                      <span className="inline-block px-2 py-0.5 rounded bg-teal-100 text-teal-900 font-bold text-[11px]">
+                                        {slot.day}
+                                      </span>
+                                      {isClosedForSlotInst ? (
+                                        <span className="text-[10px] text-amber-700 font-medium block mt-0.5">
+                                          Fechado para este prof.
+                                        </span>
+                                      ) : dayCfg ? (
+                                        <span className="text-[10px] text-zinc-400 font-mono block mt-0.5">
+                                          {dayCfg.startTime}–{dayCfg.endTime}
+                                        </span>
+                                      ) : null}
+                                    </div>
+
+                                    <div className="sm:col-span-3">
+                                      <label className="text-[10px] text-zinc-500 font-medium block mb-0.5">
+                                        Horário
+                                      </label>
+                                      <select
+                                        value={slot.time}
+                                        onChange={(e) =>
+                                          changeDraftSlotTime(updateActiveDraft, slot.day, e.target.value)
+                                        }
+                                        className="w-full bg-white border border-zinc-200 rounded-lg px-2 py-1.5 text-zinc-900 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                      >
+                                        {dayAvailableSlots.length === 0 ? (
+                                          <option value={slot.time || '08:00'}>
+                                            {slot.time || '08:00'}
+                                          </option>
+                                        ) : (
+                                          <>
+                                            {slot.time && !dayAvailableSlots.includes(slot.time) && (
+                                              <option value={slot.time}>{slot.time}</option>
+                                            )}
+                                            {dayAvailableSlots.map((t) => (
+                                              <option key={t} value={t}>{t}</option>
+                                            ))}
+                                          </>
+                                        )}
+                                      </select>
+                                    </div>
+
+                                    <div className="sm:col-span-6">
+                                      <label className="text-[10px] text-zinc-500 font-medium block mb-0.5">
+                                        Professor neste dia
+                                      </label>
+                                      <select
+                                        value={slot.instructorId}
+                                        onChange={(e) =>
+                                          changeDraftSlotInstructor(
+                                            updateActiveDraft,
+                                            slot.day,
+                                            e.target.value
+                                          )
+                                        }
+                                        className="w-full bg-white border border-zinc-200 rounded-lg px-2 py-1.5 text-zinc-900 font-medium text-[11px] focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                      >
+                                        {instructors.map((inst) => (
+                                          <option key={inst.id} value={inst.id}>
+                                            {inst.name}
+                                            {canViewFinancialInfo ? ` (${inst.commissionPercentage}%)` : ''}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {(() => {
+                              const shares = getEnrollmentInstructorShares({
+                                scheduleSlots: activeDraft.scheduleSlots,
+                              } as Enrollment);
+                              if (shares.length <= 1) return null;
+                              const baseFee = getDraftMonthlyFee(activeDraft);
+                              return (
+                                <div className="p-2.5 rounded-lg bg-purple-50/80 border border-purple-200 space-y-1.5">
+                                  <div className="flex items-center justify-between text-[11px] font-bold text-purple-950">
+                                    <span>Rateio Automático entre Professores ({shares.length} vinculados)</span>
+                                    {canViewFinancialInfo && (
+                                      <span className="font-mono text-purple-800">
+                                        Base integral: R$ {baseFee.toFixed(2)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="space-y-1">
+                                    {shares.map((sh) => {
+                                      const instObj = instructors.find(i => i.id === sh.instructorId);
+                                      const commPct = instObj?.commissionPercentage ?? 40;
+                                      const propFee = Math.round(baseFee * sh.share * 100) / 100;
+                                      const propComm = Math.round(((propFee * commPct) / 100) * 100) / 100;
+                                      const daysDesc = sh.slots.map(s => `${s.day.slice(0, 3)} ${s.time}`).join(', ');
+                                      return (
+                                        <div
+                                          key={sh.instructorId || sh.instructorName}
+                                          className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-purple-900 bg-white/80 px-2 py-1 rounded border border-purple-200/70"
+                                        >
+                                          <span>
+                                            <strong>{sh.instructorName}</strong> · {daysDesc} ({sh.slotCount}/{sh.totalSlots} aulas)
+                                          </span>
+                                          {canViewFinancialInfo && (
+                                            <span className="font-mono font-bold text-purple-950">
+                                              {Math.round(sh.share * 100)}% (R$ {propFee.toFixed(2)}) × {commPct}% = R$ {propComm.toFixed(2)}
+                                            </span>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Seção 3: Consentimentos & Termos Contratuais (Perguntas com Sim ou Não) */}
@@ -2378,15 +2676,14 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
               <div className="pt-3 border-t border-zinc-100 flex items-center justify-between">
                 <span className="text-[11px] text-zinc-500">
                   {canViewFinancialInfo
-                    ? 'O contrato poderá ser emitido com 1 clique após salvar.'
-                    : 'Os horários serão sincronizados com 3. Agenda após salvar.'}
+                    ? 'O contrato consolidará todas as matrículas vinculadas.'
+                    : 'Os horários de todas as matrículas serão sincronizados com 3. Agenda.'}
                 </span>
                 <div className="flex gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setIsAddStudentOpen(false);
-                      setDuplicatingFromStudent(null);
                     }}
                     className="px-4 py-2 text-zinc-600 hover:bg-zinc-100 rounded-lg font-medium"
                   >
@@ -2398,8 +2695,8 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                   >
                     {editingStudent
                       ? 'Salvar Alterações'
-                      : duplicatingFromStudent
-                      ? 'Criar Novo Cadastro & Ativar Matrícula'
+                      : includeEnrollment && enrollmentDrafts.length > 1
+                      ? `Salvar Cadastro & ${enrollmentDrafts.length} Matrículas`
                       : 'Salvar Cadastro & Matrícula'}
                   </button>
                 </div>
@@ -2410,163 +2707,239 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         </div>
       )}
 
-      {/* MODAL: Vincular Matrícula em Aluno Existente */}
-      {matriculaModalStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-lg w-full p-6 text-xs animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[92vh] overflow-y-auto">
-            <h3 className="text-base font-bold text-zinc-900 mb-1">
-              Vincular Matrícula para {matriculaModalStudent.name}
-            </h3>
-            <p className="text-zinc-500 mb-4">
-              {canViewFinancialInfo
-                ? 'Selecione a modalidade, dias, horários, professores e dia de vencimento'
-                : 'Selecione a modalidade, dias, horários e professores'}
-            </p>
+      {/* MODAL: Incluir Nova Matrícula/Modalidade no Mesmo Aluno Existente */}
+      {matriculaModalStudent && (() => {
+        const existingEnrollments = getStudentEnrollments(matriculaModalStudent);
+        const {
+          effectiveSchedule: quickEffectiveSchedule,
+          info: quickScheduleInfo,
+          weekDaysList: quickWeekDays,
+        } = getDraftComputedSchedule(quickDraft);
+        const quickBaseFee = getDraftMonthlyFee(quickDraft);
+        const quickParsedPct = quickDraft.hasRecurringDiscount
+          ? Math.min(
+              100,
+              Math.max(0, parseFloat(quickDraft.recurringDiscountPercent.replace(',', '.')) || 0)
+            )
+          : 0;
+        const quickPricing = computeDiscountedValue(quickBaseFee, quickParsedPct);
+        const currentExistingTotal = roundCurrency(
+          existingEnrollments.reduce((acc, e) => acc + getEnrollmentDiscountedFee(e), 0)
+        );
+        const combinedAfterAdd = roundCurrency(currentExistingTotal + quickPricing.discountedFee);
 
-            <div className="space-y-3">
-              <div>
-                <label className="text-zinc-700 font-semibold block mb-1">Modalidade</label>
-                <select
-                  value={selectedModalityId}
-                  onChange={(e) => setSelectedModalityId(e.target.value)}
-                  className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900"
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-lg w-full p-6 text-xs animate-in fade-in zoom-in-95 duration-150 my-auto max-h-[92vh] overflow-y-auto">
+              <div className="flex items-start justify-between gap-2 mb-3">
+                <div>
+                  <h3 className="text-base font-bold text-zinc-900">
+                    Incluir Matrícula para {matriculaModalStudent.name}
+                  </h3>
+                  <p className="text-zinc-500 mt-0.5">
+                    {existingEnrollments.length > 0
+                      ? 'Adicione outra modalidade neste mesmo cadastro somando os recebíveis.'
+                      : canViewFinancialInfo
+                      ? 'Selecione a modalidade, dias, horários, professores e dia de vencimento'
+                      : 'Selecione a modalidade, dias, horários e professores'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMatriculaModalStudent(null)}
+                  className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700"
                 >
-                  {sortModalities(modalities, 'type_alpha').map(m => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}
-                      {canViewFinancialInfo ? ` - R$ ${m.price.toFixed(2)}` : ''}{' '}
-                      {m.billingType === 'pacote' ? `(Pacote: ${m.packageClasses || 10} aulas)` : ''}
-                    </option>
-                  ))}
-                </select>
+                  <X className="w-5 h-5" />
+                </button>
               </div>
 
-              <div>
-                <label className="text-zinc-700 font-semibold block mb-1">Professor Padrão</label>
-                <select
-                  value={instructorId}
-                  onChange={(e) => handleDefaultInstructorChange(e.target.value)}
-                  className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900"
-                >
-                  {instructors.map(i => (
-                    <option key={i.id} value={i.id}>
-                      {i.name} ({i.councilNumber})
-                      {canViewFinancialInfo ? ` - Com.: ${i.commissionPercentage}%` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="text-zinc-700 font-semibold block mb-1">
-                  Dias na Semana ({selectedDays.length} selecionados)
-                </label>
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-                  {availableWeekDays.map((day) => {
-                    const isSelected = selectedDays.includes(day);
-                    const dayNum = DAY_NAME_TO_NUMBER[day];
-                    const dayCfg = effectiveInstructorSchedule.find(d => d.dayOfWeek === dayNum);
-                    const isDayOpen = dayCfg?.enabled ?? true;
-                    return (
-                      <button
-                        key={day}
-                        type="button"
-                        disabled={!isDayOpen && !isSelected}
-                        onClick={() => toggleDay(day)}
-                        className={`py-1.5 text-center rounded-lg border font-medium text-[11px] transition-colors ${
-                          isSelected
-                            ? 'bg-teal-700 text-white border-teal-700 font-bold'
-                            : !isDayOpen
-                            ? 'bg-zinc-100 border-zinc-200 text-zinc-400 cursor-not-allowed line-through'
-                            : 'bg-white border-zinc-200 text-zinc-700 hover:bg-zinc-50'
-                        }`}
+              {existingEnrollments.length > 0 && (
+                <div className="mb-3 p-3 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-1.5">
+                  <span className="font-bold text-indigo-950 block">
+                    Matrículas já ativas neste cadastro ({existingEnrollments.length}):
+                  </span>
+                  <div className="space-y-1">
+                    {existingEnrollments.map((enr, idx) => (
+                      <div
+                        key={enr.id || idx}
+                        className="flex items-center justify-between gap-2 text-[11px] bg-white/80 px-2.5 py-1.5 rounded-lg border border-indigo-200/70"
                       >
-                        {day.slice(0, 3)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className={`grid grid-cols-1 ${canViewFinancialInfo ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
-                <div>
-                  <label className="text-zinc-700 font-semibold block mb-1">Data de Início *</label>
-                  <input
-                    type="date"
-                    required
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono"
-                  />
-                  <span className="text-[10px] text-teal-800 block mt-0.5 leading-tight">
-                    Corte na agenda
-                  </span>
-                </div>
-                <div>
-                  <label className="text-zinc-700 font-semibold block mb-1">Horário Padrão</label>
-                  <select
-                    value={scheduleTime}
-                    onChange={(e) => handleDefaultTimeChange(e.target.value)}
-                    disabled={scheduleInfo.slots.length === 0}
-                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono"
-                  >
-                    {scheduleInfo.slots.length === 0 ? (
-                      <option value="">Sem horários ativos</option>
-                    ) : (
-                      scheduleInfo.slots.map(t => (
-                        <option key={t} value={t}>{t}</option>
-                      ))
-                    )}
-                  </select>
-                  <span className="text-[10px] text-teal-800 block mt-0.5 leading-tight">
-                    {scheduleInfo.windowSummary}
-                  </span>
-                </div>
-                {canViewFinancialInfo && (
-                  <div>
-                    <label className="text-zinc-700 font-semibold block mb-1">Vencimento (1 a 31)</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={31}
-                      value={dueDayInput}
-                      onChange={(e) => setDueDayInput(e.target.value)}
-                      onBlur={() => {
-                        const parsed = parseInt(dueDayInput, 10);
-                        if (isNaN(parsed) || parsed < 1) setDueDayInput('1');
-                        else if (parsed > 31) setDueDayInput('31');
-                      }}
-                      placeholder="Ex: 10"
-                      className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono font-bold"
-                    />
+                        <div>
+                          <span className="font-semibold text-zinc-900">{enr.modalityName}</span>
+                          <span className="text-zinc-500 block text-[10px]">
+                            {formatEnrollmentScheduleSummary(enr)} · {formatEnrollmentInstructorsSummary(enr)}
+                          </span>
+                        </div>
+                        {canViewFinancialInfo && (
+                          <span className="font-mono font-bold text-teal-800 shrink-0">
+                            R$ {getEnrollmentDiscountedFee(enr).toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              {canViewFinancialInfo && (() => {
-                const chosenMod = modalities.find(m => m.id === selectedModalityId);
-                const originalModalFee = chosenMod?.price || 380;
-                const parsedPct = hasRecurringDiscount
-                  ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
-                  : 0;
-                const pricing = computeDiscountedValue(originalModalFee, parsedPct);
+              <div className="space-y-3">
+                <div>
+                  <label className="text-zinc-700 font-semibold block mb-1">Nova Modalidade</label>
+                  <select
+                    value={quickDraft.modalityId}
+                    onChange={(e) => {
+                      const modId = e.target.value;
+                      const mod = modalities.find(m => m.id === modId);
+                      setQuickDraft(prev => ({
+                        ...prev,
+                        modalityId: modId,
+                        daysPerWeek:
+                          mod && mod.daysPerWeek > 0 ? mod.daysPerWeek : prev.daysPerWeek,
+                        customMonthlyFee: mod?.price,
+                      }));
+                    }}
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900"
+                  >
+                    {sortModalities(modalities, 'type_alpha').map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                        {canViewFinancialInfo ? ` - R$ ${m.price.toFixed(2)}` : ''}{' '}
+                        {m.billingType === 'pacote' ? `(Pacote: ${m.packageClasses || 10} aulas)` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                return (
+                <div>
+                  <label className="text-zinc-700 font-semibold block mb-1">Professor Padrão</label>
+                  <select
+                    value={quickDraft.instructorId}
+                    onChange={(e) => changeDraftDefaultInstructor(setQuickDraft, e.target.value)}
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900"
+                  >
+                    {instructors.map(i => (
+                      <option key={i.id} value={i.id}>
+                        {i.name} ({i.councilNumber})
+                        {canViewFinancialInfo ? ` - Com.: ${i.commissionPercentage}%` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-zinc-700 font-semibold block mb-1">
+                    Dias na Semana ({quickDraft.selectedDays.length} selecionados)
+                  </label>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                    {quickWeekDays.map((day) => {
+                      const isSelected = quickDraft.selectedDays.includes(day);
+                      const dayNum = DAY_NAME_TO_NUMBER[day];
+                      const dayCfg = quickEffectiveSchedule.find(d => d.dayOfWeek === dayNum);
+                      const isDayOpen = dayCfg?.enabled ?? true;
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          disabled={!isDayOpen && !isSelected}
+                          onClick={() => toggleDraftDay(quickDraft, setQuickDraft, day)}
+                          className={`py-1.5 text-center rounded-lg border font-medium text-[11px] transition-colors ${
+                            isSelected
+                              ? 'bg-teal-700 text-white border-teal-700 font-bold'
+                              : !isDayOpen
+                              ? 'bg-zinc-100 border-zinc-200 text-zinc-400 cursor-not-allowed line-through'
+                              : 'bg-white border-zinc-200 text-zinc-700 hover:bg-zinc-50'
+                          }`}
+                        >
+                          {day.slice(0, 3)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className={`grid grid-cols-1 ${canViewFinancialInfo ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
+                  <div>
+                    <label className="text-zinc-700 font-semibold block mb-1">Data de Início *</label>
+                    <input
+                      type="date"
+                      required
+                      value={quickDraft.startDate}
+                      onChange={(e) => setQuickDraft(prev => ({ ...prev, startDate: e.target.value }))}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono"
+                    />
+                    <span className="text-[10px] text-teal-800 block mt-0.5 leading-tight">
+                      Corte na agenda
+                    </span>
+                  </div>
+                  <div>
+                    <label className="text-zinc-700 font-semibold block mb-1">Horário Padrão</label>
+                    <select
+                      value={quickDraft.scheduleTime}
+                      onChange={(e) => changeDraftDefaultTime(setQuickDraft, e.target.value)}
+                      disabled={quickScheduleInfo.slots.length === 0}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono"
+                    >
+                      {quickScheduleInfo.slots.length === 0 ? (
+                        <option value="">Sem horários ativos</option>
+                      ) : (
+                        quickScheduleInfo.slots.map(t => (
+                          <option key={t} value={t}>{t}</option>
+                        ))
+                      )}
+                    </select>
+                    <span className="text-[10px] text-teal-800 block mt-0.5 leading-tight">
+                      {quickScheduleInfo.windowSummary}
+                    </span>
+                  </div>
+                  {canViewFinancialInfo && (
+                    <div>
+                      <label className="text-zinc-700 font-semibold block mb-1">Vencimento (1 a 31)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        value={quickDraft.dueDayInput}
+                        onChange={(e) =>
+                          setQuickDraft(prev => ({ ...prev, dueDayInput: e.target.value }))
+                        }
+                        onBlur={() => {
+                          const parsed = parseInt(quickDraft.dueDayInput, 10);
+                          const clamped =
+                            isNaN(parsed) || parsed < 1
+                              ? '1'
+                              : parsed > 31
+                              ? '31'
+                              : String(parsed);
+                          setQuickDraft(prev => ({ ...prev, dueDayInput: clamped }));
+                        }}
+                        placeholder="Ex: 10"
+                        className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono font-bold"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {canViewFinancialInfo && (
                   <div className="p-3 rounded-xl bg-amber-50/40 border border-amber-200 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <label className="flex items-center gap-2 cursor-pointer select-none">
                         <input
                           type="checkbox"
-                          checked={hasRecurringDiscount}
+                          checked={quickDraft.hasRecurringDiscount}
                           onChange={(e) => {
                             const checked = e.target.checked;
-                            setHasRecurringDiscount(checked);
-                            if (checked) {
-                              const currentVal = parseFloat(recurringDiscountPercent.replace(',', '.'));
-                              if (isNaN(currentVal) || currentVal <= 0) {
-                                setRecurringDiscountPercent('5');
-                              }
-                            }
+                            setQuickDraft((prev) => {
+                              const currentVal = parseFloat(
+                                prev.recurringDiscountPercent.replace(',', '.')
+                              );
+                              return {
+                                ...prev,
+                                hasRecurringDiscount: checked,
+                                recurringDiscountPercent:
+                                  checked && (isNaN(currentVal) || currentVal <= 0)
+                                    ? '5'
+                                    : prev.recurringDiscountPercent,
+                              };
+                            });
                           }}
                           className="w-4 h-4 accent-amber-600 rounded"
                         />
@@ -2577,7 +2950,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                       <span className="text-[10px] text-amber-800 font-semibold">Padrão 5%</span>
                     </div>
 
-                    {hasRecurringDiscount && (
+                    {quickDraft.hasRecurringDiscount && (
                       <div className="space-y-2 pt-1.5 border-t border-amber-200/70">
                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
                           <div className="sm:col-span-4">
@@ -2589,8 +2962,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               min={0}
                               max={100}
                               step="0.5"
-                              value={recurringDiscountPercent}
-                              onChange={(e) => setRecurringDiscountPercent(e.target.value)}
+                              value={quickDraft.recurringDiscountPercent}
+                              onChange={(e) =>
+                                setQuickDraft(prev => ({
+                                  ...prev,
+                                  recurringDiscountPercent: e.target.value,
+                                }))
+                              }
                               className="w-full bg-white border border-amber-300 rounded-lg px-2 py-1.5 font-mono font-bold text-zinc-900"
                             />
                           </div>
@@ -2600,8 +2978,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             </label>
                             <input
                               type="text"
-                              value={recurringDiscountReason}
-                              onChange={(e) => setRecurringDiscountReason(e.target.value)}
+                              value={quickDraft.recurringDiscountReason}
+                              onChange={(e) =>
+                                setQuickDraft(prev => ({
+                                  ...prev,
+                                  recurringDiscountReason: e.target.value,
+                                }))
+                              }
                               placeholder="Indicação / Matrícula em Família"
                               className="w-full bg-white border border-zinc-200 rounded-lg px-2 py-1.5 text-zinc-900"
                             />
@@ -2609,191 +2992,158 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white p-2 rounded-lg border border-amber-200/80">
                           <span>
-                            Orig.: <strong className="line-through font-mono text-zinc-500">R$ {pricing.originalFee.toFixed(2)}</strong>
+                            Orig.: <strong className="line-through font-mono text-zinc-500">R$ {quickPricing.originalFee.toFixed(2)}</strong>
                           </span>
                           <span>
-                            c/ Desconto ({pricing.discountPercent}%): <strong className="font-mono text-teal-900">R$ {pricing.discountedFee.toFixed(2)}</strong>
+                            c/ Desconto ({quickPricing.discountPercent}%): <strong className="font-mono text-teal-900">R$ {quickPricing.discountedFee.toFixed(2)}</strong>
                           </span>
                         </div>
                         <p className="text-[10px] text-teal-800">
-                          Comissão do professor permanece sobre o valor integral (R$ {pricing.originalFee.toFixed(2)}).
+                          Comissão do professor permanece sobre o valor integral (R$ {quickPricing.originalFee.toFixed(2)}).
                         </p>
                       </div>
                     )}
                   </div>
-                );
-              })()}
+                )}
 
-              {scheduleSlots.length > 0 && (
-                <div className="p-3 rounded-xl bg-teal-50/40 border border-teal-200/80 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-zinc-900">
-                      Horário e Professor por Dia
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleApplyDefaultToAllDays}
-                      className="px-2 py-0.5 rounded bg-white border border-zinc-200 text-zinc-700 font-semibold text-[10px] hover:bg-zinc-100"
-                    >
-                      Aplicar padrão a todos
-                    </button>
-                  </div>
-                  <div className="space-y-1.5">
-                    {scheduleSlots.map((slot) => {
-                      const dayNum = DAY_NAME_TO_NUMBER[slot.day];
-                      const slotInstSched = getEffectiveScheduleForInstructor(operatingConfig, slot.instructorId);
-                      const dayAvailableSlots =
-                        dayNum !== undefined ? getSlotsForDay(slotInstSched, dayNum) : [];
+                {quickDraft.scheduleSlots.length > 0 && (
+                  <div className="p-3 rounded-xl bg-teal-50/40 border border-teal-200/80 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-zinc-900">
+                        Horário e Professor por Dia
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyDraftDefaultToAllDays(setQuickDraft)}
+                        className="px-2 py-0.5 rounded bg-white border border-zinc-200 text-zinc-700 font-semibold text-[10px] hover:bg-zinc-100"
+                      >
+                        Aplicar padrão a todos
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {quickDraft.scheduleSlots.map((slot) => {
+                        const dayNum = DAY_NAME_TO_NUMBER[slot.day];
+                        const slotInstSched = getEffectiveScheduleForInstructor(
+                          operatingConfig,
+                          slot.instructorId
+                        );
+                        const dayAvailableSlots =
+                          dayNum !== undefined ? getSlotsForDay(slotInstSched, dayNum) : [];
+                        return (
+                          <div key={slot.day} className="grid grid-cols-12 gap-2 items-center bg-white p-1.5 rounded-lg border border-zinc-200">
+                            <span className="col-span-3 font-bold text-teal-900 text-[11px]">
+                              {slot.day}
+                            </span>
+                            <select
+                              value={slot.time}
+                              onChange={(e) =>
+                                changeDraftSlotTime(setQuickDraft, slot.day, e.target.value)
+                              }
+                              className="col-span-3 bg-zinc-50 border border-zinc-200 rounded px-1.5 py-1 font-mono text-[11px]"
+                            >
+                              {dayAvailableSlots.length === 0 ? (
+                                <option value={slot.time || '08:00'}>{slot.time || '08:00'}</option>
+                              ) : (
+                                <>
+                                  {slot.time && !dayAvailableSlots.includes(slot.time) && (
+                                    <option value={slot.time}>{slot.time}</option>
+                                  )}
+                                  {dayAvailableSlots.map((t) => (
+                                    <option key={t} value={t}>{t}</option>
+                                  ))}
+                                </>
+                              )}
+                            </select>
+                            <select
+                              value={slot.instructorId}
+                              onChange={(e) =>
+                                changeDraftSlotInstructor(setQuickDraft, slot.day, e.target.value)
+                              }
+                              className="col-span-6 bg-zinc-50 border border-zinc-200 rounded px-1.5 py-1 text-[11px] font-medium"
+                            >
+                              {instructors.map((inst) => (
+                                <option key={inst.id} value={inst.id}>
+                                  {inst.name}
+                                  {canViewFinancialInfo ? ` (${inst.commissionPercentage}%)` : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {(() => {
+                      const shares = getEnrollmentInstructorShares({
+                        scheduleSlots: quickDraft.scheduleSlots,
+                      } as Enrollment);
+                      if (shares.length <= 1) return null;
                       return (
-                        <div key={slot.day} className="grid grid-cols-12 gap-2 items-center bg-white p-1.5 rounded-lg border border-zinc-200">
-                          <span className="col-span-3 font-bold text-teal-900 text-[11px]">
-                            {slot.day}
-                          </span>
-                          <select
-                            value={slot.time}
-                            onChange={(e) => handleSlotTimeChange(slot.day, e.target.value)}
-                            className="col-span-3 bg-zinc-50 border border-zinc-200 rounded px-1.5 py-1 font-mono text-[11px]"
-                          >
-                            {dayAvailableSlots.length === 0 ? (
-                              <option value={slot.time || '08:00'}>{slot.time || '08:00'}</option>
-                            ) : (
-                              <>
-                                {slot.time && !dayAvailableSlots.includes(slot.time) && (
-                                  <option value={slot.time}>{slot.time}</option>
+                        <div className="p-2 rounded-lg bg-purple-50 border border-purple-200 text-[10px] text-purple-900 space-y-1">
+                          <strong className="block text-purple-950">
+                            Comissão dividida automaticamente entre {shares.length} professores:
+                          </strong>
+                          {shares.map((sh) => {
+                            const instObj = instructors.find(i => i.id === sh.instructorId);
+                            const commPct = instObj?.commissionPercentage ?? 40;
+                            const propFee = Math.round(quickBaseFee * sh.share * 100) / 100;
+                            const propComm = Math.round(((propFee * commPct) / 100) * 100) / 100;
+                            return (
+                              <div key={sh.instructorId || sh.instructorName} className="flex justify-between">
+                                <span>{sh.instructorName} ({sh.slotCount}/{sh.totalSlots} aulas)</span>
+                                {canViewFinancialInfo && (
+                                  <span className="font-mono font-bold">
+                                    {Math.round(sh.share * 100)}% → R$ {propComm.toFixed(2)}
+                                  </span>
                                 )}
-                                {dayAvailableSlots.map((t) => (
-                                  <option key={t} value={t}>{t}</option>
-                                ))}
-                              </>
-                            )}
-                          </select>
-                          <select
-                            value={slot.instructorId}
-                            onChange={(e) => handleSlotInstructorChange(slot.day, e.target.value)}
-                            className="col-span-6 bg-zinc-50 border border-zinc-200 rounded px-1.5 py-1 text-[11px] font-medium"
-                          >
-                            {instructors.map((inst) => (
-                              <option key={inst.id} value={inst.id}>
-                                {inst.name}
-                                {canViewFinancialInfo ? ` (${inst.commissionPercentage}%)` : ''}
-                              </option>
-                            ))}
-                          </select>
+                              </div>
+                            );
+                          })}
                         </div>
                       );
-                    })}
+                    })()}
                   </div>
-                  {(() => {
-                    const shares = getEnrollmentInstructorShares({ scheduleSlots } as Enrollment);
-                    if (shares.length <= 1) return null;
-                    const chosenMod = modalities.find(m => m.id === selectedModalityId);
-                    const baseFee = chosenMod?.price || 380;
-                    return (
-                      <div className="p-2 rounded-lg bg-purple-50 border border-purple-200 text-[10px] text-purple-900 space-y-1">
-                        <strong className="block text-purple-950">
-                          Comissão dividida automaticamente entre {shares.length} professores:
-                        </strong>
-                        {shares.map((sh) => {
-                          const instObj = instructors.find(i => i.id === sh.instructorId);
-                          const commPct = instObj?.commissionPercentage ?? 40;
-                          const propFee = Math.round(baseFee * sh.share * 100) / 100;
-                          const propComm = Math.round(((propFee * commPct) / 100) * 100) / 100;
-                          return (
-                            <div key={sh.instructorId || sh.instructorName} className="flex justify-between">
-                              <span>{sh.instructorName} ({sh.slotCount}/{sh.totalSlots} aulas)</span>
-                              {canViewFinancialInfo && (
-                                <span className="font-mono font-bold">
-                                  {Math.round(sh.share * 100)}% → R$ {propComm.toFixed(2)}
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
+                )}
+
+                {canViewFinancialInfo && existingEnrollments.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-teal-950">
+                      Novo total mensal do aluno ({existingEnrollments.length + 1} matrículas):
+                    </span>
+                    <span className="font-mono font-extrabold text-teal-900 text-sm">
+                      R$ {combinedAfterAdd.toFixed(2)}
+                    </span>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-zinc-100 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMatriculaModalStudent(null)}
+                    className="px-4 py-2 text-zinc-600 hover:bg-zinc-100 rounded-lg"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newEnrollment = draftToEnrollment(quickDraft);
+                      const updated = withSyncedEnrollments(
+                        { ...matriculaModalStudent, status: 'ativo' },
+                        [...existingEnrollments, newEnrollment]
+                      );
+                      onUpdateStudent(updated);
+                      setMatriculaModalStudent(null);
+                    }}
+                    className="px-5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-semibold"
+                  >
+                    {existingEnrollments.length > 0 ? 'Incluir Nova Matrícula' : 'Concluir Matrícula'}
+                  </button>
                 </div>
-              )}
-
-              <div className="pt-3 border-t border-zinc-100 flex justify-end gap-2">
-                <button
-                  onClick={() => setMatriculaModalStudent(null)}
-                  className="px-4 py-2 text-zinc-600 hover:bg-zinc-100 rounded-lg"
-                >
-                  Cancelar
-                </button>
-                <button
-                  onClick={() => {
-                    const chosenMod = modalities.find(m => m.id === selectedModalityId);
-                    const chosenInst = instructors.find(i => i.id === instructorId) || instructors[0];
-
-                    const parsedDueDay = getParsedDueDay();
-                    const effectiveStart = startDate || toLocalIsoDate(new Date());
-                    const todayIso = toLocalIsoDate(new Date());
-                    const dueDateIso = getCycleDueDateIso(parsedDueDay, effectiveStart);
-
-                    const normalizedSlots: EnrollmentScheduleSlot[] = (scheduleSlots.length > 0
-                      ? scheduleSlots
-                      : (selectedDays.length > 0 ? selectedDays : ['Segunda', 'Quarta']).map(day =>
-                          buildSlotForDay(day, chosenInst?.id || '', scheduleTime)
-                        )
-                    ).map(sl => {
-                      const matchedInst = instructors.find(i => i.id === sl.instructorId);
-                      return {
-                        day: sl.day,
-                        time: sl.time || scheduleTime || '08:00',
-                        instructorId: matchedInst?.id || sl.instructorId || chosenInst?.id || '',
-                        instructorName: matchedInst?.name || sl.instructorName || chosenInst?.name || 'A definir',
-                      };
-                    });
-                    const primarySlot = normalizedSlots[0];
-                    const combinedInstructorName = formatEnrollmentInstructorsSummary({
-                      scheduleSlots: normalizedSlots,
-                    } as Enrollment);
-
-                    const monthlyFeeVal = chosenMod?.price || 380;
-                    const parsedPct = hasRecurringDiscount
-                      ? Math.min(100, Math.max(0, parseFloat(recurringDiscountPercent.replace(',', '.')) || 0))
-                      : 0;
-                    const hasValidDiscount = hasRecurringDiscount && parsedPct > 0;
-
-                    const updated: Student = {
-                      ...matriculaModalStudent,
-                      status: 'ativo',
-                      enrollment: {
-                        modalityId: chosenMod?.id || 'mod-1',
-                        modalityName: chosenMod?.name || 'Pilates em Aparelhos',
-                        daysPerWeek: chosenMod?.daysPerWeek || normalizedSlots.length || 2,
-                        scheduleDays: normalizedSlots.map(s => s.day),
-                        scheduleTime: primarySlot?.time || scheduleTime,
-                        scheduleSlots: normalizedSlots,
-                        instructorId: primarySlot?.instructorId || chosenInst?.id || '',
-                        instructorName: combinedInstructorName,
-                        monthlyFee: monthlyFeeVal,
-                        hasRecurringDiscount: hasValidDiscount,
-                        recurringDiscountPercent: hasValidDiscount ? parsedPct : 0,
-                        recurringDiscountReason:
-                          hasValidDiscount && recurringDiscountReason.trim()
-                            ? recurringDiscountReason.trim()
-                            : undefined,
-                        dueDay: parsedDueDay,
-                        paymentStatus: todayIso > dueDateIso ? 'atrasado' : 'pendente',
-                        startDate: effectiveStart
-                      }
-                    };
-
-                    onUpdateStudent(updated);
-                    setMatriculaModalStudent(null);
-                  }}
-                  className="px-5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-semibold"
-                >
-                  Concluir Matrícula
-                </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: EMISSÃO DE CONTRATO (Requested by user) */}
       {studentToContract && (

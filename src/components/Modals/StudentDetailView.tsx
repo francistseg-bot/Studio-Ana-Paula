@@ -33,11 +33,23 @@ import {
   hasEnrollmentRecurringDiscount,
 } from '../../utils/enrollmentPricing';
 import { calculateStudioTenure } from '../../utils/studentTenure';
+import {
+  getEarliestEnrollmentStartDate,
+  getStudentEffectiveBillingStatus,
+  getStudentEnrollments,
+} from '../../utils/studentEnrollments';
 
 interface StudentDetailViewProps {
   student: Student;
   onClose: () => void;
-  onTogglePaymentStatus: (studentId: string) => void;
+  onTogglePaymentStatus: (
+    studentId: string,
+    paidAmount?: number,
+    paymentDate?: string,
+    paymentMethod?: undefined,
+    targetPeriod?: undefined,
+    targetEnrollmentId?: string
+  ) => void;
   onToggleStudentStatus?: (studentId: string) => void;
   onEmitContract?: (student: Student) => void;
   canManagePayments?: boolean;
@@ -53,12 +65,10 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
   canManagePayments = true,
   canViewFinancialInfo = true,
 }) => {
-  const billing = student.enrollment
-    ? getEffectiveBillingStatus(student.enrollment, student.createdAt)
-    : null;
-  const isPaid = billing?.status === 'pago';
-  const isUpcoming = billing?.status === 'a_vencer';
-  const isOverdue = billing?.status === 'vencido';
+  const enrollments = getStudentEnrollments(student);
+  const cycleSummary = getStudentEffectiveBillingStatus(student);
+  const earliestStartDate = getEarliestEnrollmentStartDate(student);
+  const overallTenure = calculateStudioTenure(earliestStartDate);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
@@ -240,170 +250,220 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
           </div>
         </div>
 
-        {/* Enrollment Card */}
-        {student.enrollment ? (
-          <div className="p-4 rounded-xl bg-teal-50/50 border border-teal-200/60 space-y-2.5">
-            <div className="flex items-center justify-between border-b border-teal-200/60 pb-2">
-              <div>
-                <span className="text-[10px] font-bold uppercase text-teal-800 tracking-wider block">
-                  Matrícula Vinculada
-                </span>
-                <h4 className="text-sm font-bold text-zinc-900">
-                  {student.enrollment.modalityName}
-                </h4>
-              </div>
-
-              {canViewFinancialInfo && (
-                <div className="text-right">
-                  <span className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-bold ${
-                    isOverdue
-                      ? 'bg-rose-100 text-rose-800'
-                      : isUpcoming
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-emerald-100 text-emerald-800'
-                  }`}>
-                    {isOverdue
-                      ? 'Mensalidade Vencida / Em Atraso'
-                      : isUpcoming
-                      ? `A Vencer (Dia ${student.enrollment.dueDay})`
-                      : 'Mensalidade Em Dia / Paga'}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-700">
-              <div>
-                <span className="text-zinc-500 block">Frequência Semanal:</span>
-                <strong>{student.enrollment.daysPerWeek}x na semana</strong> ({student.enrollment.scheduleDays.join(', ')})
-              </div>
-              <div>
-                <span className="text-zinc-500 block">Horário da Aula:</span>
-                {hasDistinctSlotTimesOrInstructors(student.enrollment) ? (
-                  <div className="flex flex-wrap gap-1 mt-0.5">
-                    {getEnrollmentSlots(student.enrollment).map((sl) => (
-                      <span
-                        key={sl.day}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-teal-200/80 text-[10px] font-mono text-zinc-800"
-                      >
-                        <strong>{sl.day.slice(0, 3)}</strong> {sl.time}
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <strong className="font-mono">{student.enrollment.scheduleTime}</strong>
-                )}
-              </div>
-              <div>
-                <span className="text-zinc-500 block">Professor Responsável:</span>
-                <strong>{formatEnrollmentInstructorsSummary(student.enrollment)}</strong>
-                {(() => {
-                  const shares = getEnrollmentInstructorShares(student.enrollment);
-                  if (shares.length <= 1) return null;
-                  return (
-                    <div className="mt-1 space-y-0.5">
-                      {shares.map((sh) => (
-                        <span
-                          key={sh.instructorId || sh.instructorName}
-                          className="block text-[10px] text-teal-800 font-medium"
-                        >
-                          {sh.instructorName}: {sh.slots.map((sl) => `${sl.day.slice(0, 3)} ${sl.time}`).join(', ')}
-                          {canViewFinancialInfo ? ` (${Math.round(sh.share * 100)}% da matrícula)` : ''}
-                        </span>
-                      ))}
-                    </div>
-                  );
-                })()}
-              </div>
-              {canViewFinancialInfo ? (
+        {/* Enrollments Cards */}
+        {enrollments.length > 0 ? (
+          <div className="space-y-3">
+            {enrollments.length > 1 && canViewFinancialInfo && (
+              <div className="p-3.5 rounded-xl bg-zinc-900 text-white flex items-center justify-between gap-3">
                 <div>
-                  <span className="text-zinc-500 block">Valor da Mensalidade:</span>
-                  {hasEnrollmentRecurringDiscount(student.enrollment) ? (
-                    <div>
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <strong className="font-mono font-bold text-teal-900">
-                          R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
-                        </strong>
-                        <span className="line-through text-[10px] font-mono text-zinc-400">
-                          R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)}
-                        </span>
-                        <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
-                          -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%
-                          {student.enrollment.recurringDiscountReason ? ` (${student.enrollment.recurringDiscountReason})` : ''}
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-zinc-600 block">
-                        Venc. todo dia {student.enrollment.dueDay}
-                      </span>
-                    </div>
-                  ) : (
-                    <strong className="font-mono font-bold text-teal-900">
-                      R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)} (Venc. todo dia {student.enrollment.dueDay})
-                    </strong>
-                  )}
-                  {isPaid &&
-                    billing?.effectivePaidAmount !== undefined &&
-                    billing.effectivePaidAmount < getEnrollmentDiscountedFee(student.enrollment) && (
-                      <span className="block text-[10px] text-emerald-800 font-semibold mt-0.5">
-                        Quitado com desconto adicional: R$ {billing.effectivePaidAmount.toFixed(2)} (-R$ {(getEnrollmentOriginalFee(student.enrollment) - billing.effectivePaidAmount).toFixed(2)} total)
-                      </span>
-                    )}
-                  {isPaid && billing?.paymentMethod && (
-                    <span className="inline-block text-[10px] text-teal-800 bg-white border border-teal-200 px-1.5 py-0.5 rounded font-semibold mt-1">
-                      Forma de pgto: {billing.paymentMethod}
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-teal-400 block">
+                    Resumo Consolidado ({enrollments.length} Modalidades)
+                  </span>
+                  <div className="font-mono font-extrabold text-base text-white mt-0.5">
+                    Total Mensal: R$ {cycleSummary.discountedTotal.toFixed(2)}
+                  </div>
+                  {overallTenure && (
+                    <span className="text-[10px] text-zinc-400 flex items-center gap-1 mt-0.5">
+                      <Clock className="w-3 h-3 text-teal-400" />
+                      Tempo no Studio: {overallTenure.label} (desde {overallTenure.startFormatted})
                     </span>
                   )}
                 </div>
-              ) : (
-                <div>
-                  <span className="text-zinc-500 block">Início na Agenda:</span>
-                  <strong className="font-mono text-zinc-800">
-                    {student.enrollment.startDate
-                      ? student.enrollment.startDate.split('-').reverse().join('/')
-                      : 'Ativa na grade'}
-                  </strong>
-                </div>
-              )}
 
-              {(() => {
-                const tenure = calculateStudioTenure(student.enrollment.startDate);
-                if (!tenure) return null;
-                return (
-                  <div className="col-span-2 pt-1 border-t border-teal-200/50 flex items-center justify-between flex-wrap gap-2">
-                    <div>
-                      <span className="text-zinc-500 block">Tempo no Studio:</span>
-                      <span className="inline-flex items-center gap-1 font-bold text-teal-900 mt-0.5">
-                        <Clock className="w-3 h-3 text-teal-700" />
-                        <span>{tenure.label}</span>
-                      </span>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-zinc-500 block">Início da Matrícula:</span>
-                      <strong className="font-mono text-zinc-800">{tenure.startFormatted}</strong>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Toggle Payment Action */}
-            {canViewFinancialInfo && canManagePayments && (
-              <div className="pt-2 border-t border-teal-200/60 flex items-center justify-between">
-                <span className="text-[11px] text-zinc-600">
-                  Status financeiro deste mês:
-                </span>
-                <button
-                  onClick={() => onTogglePaymentStatus(student.id)}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
-                    !isPaid
-                      ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
-                      : 'bg-zinc-200 hover:bg-zinc-300 text-zinc-800'
-                  }`}
-                >
-                  {!isPaid ? 'Dar Baixa / Marcar Pago' : 'Estornar Baixa'}
-                </button>
+                {canManagePayments && (
+                  <button
+                    onClick={() => onTogglePaymentStatus(student.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors shrink-0 ${
+                      cycleSummary.status !== 'pago'
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                        : 'bg-zinc-700 hover:bg-zinc-600 text-white'
+                    }`}
+                  >
+                    {cycleSummary.status !== 'pago' ? 'Quitar Todas' : 'Estornar Todas'}
+                  </button>
+                )}
               </div>
             )}
+
+            {enrollments.map((enr, index) => {
+              const enrId = enr.id || `${student.id}__enr_${index}`;
+              const billing = getEffectiveBillingStatus(enr, student.createdAt);
+              const isPaid = billing.status === 'pago';
+              const isUpcoming = billing.status === 'a_vencer';
+              const isOverdue = billing.status === 'vencido';
+              const tenure = calculateStudioTenure(enr.startDate);
+
+              return (
+                <div key={enrId} className="p-4 rounded-xl bg-teal-50/50 border border-teal-200/60 space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-teal-200/60 pb-2">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-teal-800 tracking-wider block">
+                        {enrollments.length > 1 ? `Matrícula ${index + 1} de ${enrollments.length}` : 'Matrícula Vinculada'}
+                      </span>
+                      <h4 className="text-sm font-bold text-zinc-900">
+                        {enr.modalityName}
+                      </h4>
+                    </div>
+
+                    {canViewFinancialInfo && (
+                      <div className="text-right">
+                        <span className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-bold ${
+                          isOverdue
+                            ? 'bg-rose-100 text-rose-800'
+                            : isUpcoming
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}>
+                          {isOverdue
+                            ? 'Mensalidade Vencida / Em Atraso'
+                            : isUpcoming
+                            ? `A Vencer (Dia ${enr.dueDay})`
+                            : 'Mensalidade Em Dia / Paga'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-700">
+                    <div>
+                      <span className="text-zinc-500 block">Frequência Semanal:</span>
+                      <strong>{enr.daysPerWeek}x na semana</strong> ({enr.scheduleDays.join(', ')})
+                    </div>
+                    <div>
+                      <span className="text-zinc-500 block">Horário da Aula:</span>
+                      {hasDistinctSlotTimesOrInstructors(enr) ? (
+                        <div className="flex flex-wrap gap-1 mt-0.5">
+                          {getEnrollmentSlots(enr).map((sl) => (
+                            <span
+                              key={sl.day}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-teal-200/80 text-[10px] font-mono text-zinc-800"
+                            >
+                              <strong>{sl.day.slice(0, 3)}</strong> {sl.time}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <strong className="font-mono">{enr.scheduleTime}</strong>
+                      )}
+                    </div>
+                    <div>
+                      <span className="text-zinc-500 block">Professor Responsável:</span>
+                      <strong>{formatEnrollmentInstructorsSummary(enr)}</strong>
+                      {(() => {
+                        const shares = getEnrollmentInstructorShares(enr);
+                        if (shares.length <= 1) return null;
+                        return (
+                          <div className="mt-1 space-y-0.5">
+                            {shares.map((sh) => (
+                              <span
+                                key={sh.instructorId || sh.instructorName}
+                                className="block text-[10px] text-teal-800 font-medium"
+                              >
+                                {sh.instructorName}: {sh.slots.map((sl) => `${sl.day.slice(0, 3)} ${sl.time}`).join(', ')}
+                                {canViewFinancialInfo ? ` (${Math.round(sh.share * 100)}% da matrícula)` : ''}
+                              </span>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    {canViewFinancialInfo ? (
+                      <div>
+                        <span className="text-zinc-500 block">Valor da Mensalidade:</span>
+                        {hasEnrollmentRecurringDiscount(enr) ? (
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <strong className="font-mono font-bold text-teal-900">
+                                R$ {getEnrollmentDiscountedFee(enr).toFixed(2)}
+                              </strong>
+                              <span className="line-through text-[10px] font-mono text-zinc-400">
+                                R$ {getEnrollmentOriginalFee(enr).toFixed(2)}
+                              </span>
+                              <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
+                                -{getEnrollmentRecurringDiscountPercent(enr)}%
+                                {enr.recurringDiscountReason ? ` (${enr.recurringDiscountReason})` : ''}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-zinc-600 block">
+                              Venc. todo dia {enr.dueDay}
+                            </span>
+                          </div>
+                        ) : (
+                          <strong className="font-mono font-bold text-teal-900">
+                            R$ {getEnrollmentOriginalFee(enr).toFixed(2)} (Venc. todo dia {enr.dueDay})
+                          </strong>
+                        )}
+                        {isPaid &&
+                          billing.effectivePaidAmount !== undefined &&
+                          billing.effectivePaidAmount < getEnrollmentDiscountedFee(enr) && (
+                            <span className="block text-[10px] text-emerald-800 font-semibold mt-0.5">
+                              Quitado com desconto adicional: R$ {billing.effectivePaidAmount.toFixed(2)} (-R$ {(getEnrollmentOriginalFee(enr) - billing.effectivePaidAmount).toFixed(2)} total)
+                            </span>
+                          )}
+                        {isPaid && billing.paymentMethod && (
+                          <span className="inline-block text-[10px] text-teal-800 bg-white border border-teal-200 px-1.5 py-0.5 rounded font-semibold mt-1">
+                            Forma de pgto: {billing.paymentMethod}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div>
+                        <span className="text-zinc-500 block">Início na Agenda:</span>
+                        <strong className="font-mono text-zinc-800">
+                          {enr.startDate
+                            ? enr.startDate.split('-').reverse().join('/')
+                            : 'Ativa na grade'}
+                        </strong>
+                      </div>
+                    )}
+
+                    {tenure && (
+                      <div className="col-span-2 pt-1 border-t border-teal-200/50 flex items-center justify-between flex-wrap gap-2">
+                        <div>
+                          <span className="text-zinc-500 block">Tempo nesta Matrícula:</span>
+                          <span className="inline-flex items-center gap-1 font-bold text-teal-900 mt-0.5">
+                            <Clock className="w-3 h-3 text-teal-700" />
+                            <span>{tenure.label}</span>
+                          </span>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-zinc-500 block">Início da Matrícula:</span>
+                          <strong className="font-mono text-zinc-800">{tenure.startFormatted}</strong>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Toggle Payment Action */}
+                  {canViewFinancialInfo && canManagePayments && (
+                    <div className="pt-2 border-t border-teal-200/60 flex items-center justify-between">
+                      <span className="text-[11px] text-zinc-600">
+                        Status financeiro deste mês:
+                      </span>
+                      <button
+                        onClick={() =>
+                          onTogglePaymentStatus(
+                            student.id,
+                            undefined,
+                            undefined,
+                            undefined,
+                            undefined,
+                            enrId
+                          )
+                        }
+                        className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors ${
+                          !isPaid
+                            ? 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                            : 'bg-zinc-200 hover:bg-zinc-300 text-zinc-800'
+                        }`}
+                      >
+                        {!isPaid ? 'Dar Baixa / Marcar Pago' : 'Estornar Baixa'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         ) : (
           <div className="p-4 rounded-xl bg-zinc-50 border border-zinc-200 text-center text-zinc-500">

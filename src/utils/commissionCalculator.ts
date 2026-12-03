@@ -11,6 +11,7 @@ import { getInstructorShareForEnrollment } from './enrollmentSchedule';
 import { getEnrollmentCommissionBaseFee } from './enrollmentPricing';
 import { isEnrollmentActiveInPeriod } from './billingStatus';
 import { getMonthCalendarBounds } from './financialPeriod';
+import { getStudentEnrollments } from './studentEnrollments';
 
 export interface CalculatedCommissionRow {
   itemKey: string;
@@ -88,21 +89,24 @@ export function calculateInstructorCommission(params: {
   );
 
   const assignedEntries = students
-    .filter(
-      s =>
-        s.status === 'ativo' &&
-        s.enrollment &&
-        isEnrollmentActiveInPeriod(s.enrollment, month, year, s.createdAt)
-    )
-    .map(s => ({
-      student: s,
-      shareInfo: getInstructorShareForEnrollment(s.enrollment, instructor),
-    }))
+    .filter(s => s.status === 'ativo')
+    .flatMap(s => {
+      const enrollments = getStudentEnrollments(s);
+      return enrollments
+        .filter(enr => isEnrollmentActiveInPeriod(enr, month, year, s.createdAt))
+        .map((enr, index) => ({
+          student: s,
+          enrollment: enr,
+          enrollmentId: enr.id || `${s.id}__enr_${index}`,
+          totalEnrollmentsCount: enrollments.length,
+          shareInfo: getInstructorShareForEnrollment(enr, instructor),
+        }));
+    })
     .filter(entry => entry.shareInfo.share > 0);
 
   const revenueGenerated = Math.round(
     assignedEntries.reduce(
-      (acc, entry) => acc + getEnrollmentCommissionBaseFee(entry.student.enrollment) * entry.shareInfo.share,
+      (acc, entry) => acc + getEnrollmentCommissionBaseFee(entry.enrollment) * entry.shareInfo.share,
       0
     ) * 100
   ) / 100;
@@ -152,12 +156,24 @@ export function calculateInstructorCommission(params: {
   let defaultTotal = 0;
   let hasManualOverrides = false;
 
-  // 1. Matrículas Ativas Vinculadas a este Professor (integral ou rateado entre professores)
-  assignedEntries.forEach(({ student: st, shareInfo }) => {
-    const fee = getEnrollmentCommissionBaseFee(st.enrollment);
+  // 1. Matrículas Ativas Vinculadas a este Professor (múltiplas modalidades somadas + rateio por professor)
+  assignedEntries.forEach(({ student: st, enrollment, enrollmentId, totalEnrollmentsCount, shareInfo }) => {
+    const fee = getEnrollmentCommissionBaseFee(enrollment);
     const proportionalFee = Math.round(fee * shareInfo.share * 100) / 100;
     const defaultAmount = Math.round(((proportionalFee * commPct) / 100) * 100) / 100;
-    const itemKey = `mensalidade__${st.id}`;
+
+    const multiItemKey = `mensalidade__${st.id}__${enrollmentId}`;
+    const legacyItemKey = `mensalidade__${st.id}`;
+    const hasMultiOverride = Boolean(overridesForInstructor[multiItemKey]);
+    const hasLegacyOverride =
+      totalEnrollmentsCount === 1 && Boolean(overridesForInstructor[legacyItemKey]);
+
+    const itemKey = hasMultiOverride
+      ? multiItemKey
+      : hasLegacyOverride
+      ? legacyItemKey
+      : multiItemKey;
+
     const override = overridesForInstructor[itemKey];
     const hasCustom = override && typeof override.customAmount === 'number';
     const finalAmount = hasCustom ? override.customAmount : defaultAmount;
@@ -184,7 +200,7 @@ export function calculateInstructorCommission(params: {
       studentId: st.id,
       studentName: st.name,
       type: 'mensalidade',
-      modalityName: st.enrollment?.modalityName || 'Pilates Regular',
+      modalityName: enrollment.modalityName || 'Pilates Regular',
       monthlyFeeReference: proportionalFee,
       defaultAmount,
       commissionAmount: finalAmount,
@@ -288,14 +304,24 @@ export function calculateInstructorCommission(params: {
   // 4. Alunos adicionados manualmente neste mês (ex: aluno atendido por 2 professores)
   Object.values(overridesForInstructor).forEach(override => {
     if (!override.isManualAddition) return;
-    const alreadyPrimary = rows.some(
-      r => r.type === 'mensalidade' && r.studentId === override.studentId && !r.isManualAddition
-    );
+    const studentObj = students.find(s => s.id === override.studentId);
+    const studentEnrollments = studentObj ? getStudentEnrollments(studentObj) : [];
+    const alreadyPrimary =
+      studentEnrollments.length <= 1 &&
+      rows.some(
+        r => r.type === 'mensalidade' && r.studentId === override.studentId && !r.isManualAddition
+      );
     if (alreadyPrimary) return;
 
-    const studentObj = students.find(s => s.id === override.studentId);
-    const fee = studentObj?.enrollment?.monthlyFee;
-    const primaryInst = studentObj?.enrollment?.instructorName;
+    const fee = studentEnrollments.length > 0
+      ? studentEnrollments.reduce((acc, e) => acc + getEnrollmentCommissionBaseFee(e), 0)
+      : undefined;
+    const primaryInst = studentEnrollments.length > 0
+      ? Array.from(new Set(studentEnrollments.map(e => e.instructorName).filter(Boolean))).join(' / ')
+      : undefined;
+    const combinedModalityName = studentEnrollments.length > 0
+      ? studentEnrollments.map(e => e.modalityName).join(' + ')
+      : 'Atendimento Compartilhado';
     const finalAmount = override.customAmount || 0;
 
     hasManualOverrides = true;
@@ -312,7 +338,7 @@ export function calculateInstructorCommission(params: {
       studentId: override.studentId,
       studentName: studentObj?.name || override.studentName,
       type: 'mensalidade',
-      modalityName: studentObj?.enrollment?.modalityName || 'Atendimento Compartilhado',
+      modalityName: combinedModalityName,
       monthlyFeeReference: fee,
       primaryInstructorName: primaryInst,
       defaultAmount: 0,
@@ -341,7 +367,7 @@ export function calculateInstructorCommission(params: {
     s =>
       s.status === 'ativo' &&
       agendaStudentIds.has(s.id) &&
-      getInstructorShareForEnrollment(s.enrollment, instructor).share === 0 &&
+      getStudentEnrollments(s).every(enr => getInstructorShareForEnrollment(enr, instructor).share === 0) &&
       !includedStudentIds.has(s.id)
   );
 

@@ -11,6 +11,7 @@ import {
   getInstructorShareForEnrollment,
   instructorMatchesSlot,
 } from './enrollmentSchedule';
+import { getStudentEnrollments } from './studentEnrollments';
 
 export function toLocalIsoDate(date: Date): string {
   const y = date.getFullYear();
@@ -57,7 +58,9 @@ export function enrollmentMatchesDayOfWeek(scheduleDays: string[] | undefined, d
 }
 
 export function studentMatchesInstructor(student: Student, instructor: Instructor): boolean {
-  return getInstructorShareForEnrollment(student.enrollment, instructor).share > 0;
+  return getStudentEnrollments(student).some(
+    enr => getInstructorShareForEnrollment(enr, instructor).share > 0
+  );
 }
 
 function isDateOnOrAfterStartDate(dateIso: string, startDate?: string): boolean {
@@ -94,40 +97,79 @@ export function getProjectedSessionFor(params: {
           !sl.isReplacement;
         if (!isAutoEnrollmentSlot) return true;
         const st = studentById.get(sl.studentId);
-        if (!st || st.status !== 'ativo' || !st.enrollment) return false;
-        return isDateOnOrAfterStartDate(date, st.enrollment.startDate);
+        const enrollments = getStudentEnrollments(st);
+        if (!st || st.status !== 'ativo' || enrollments.length === 0) return false;
+        const matchedEnr =
+          (sl.enrollmentId && enrollments.find(e => e.id === sl.enrollmentId)) ||
+          (sl.modalityId && enrollments.find(e => e.modalityId === sl.modalityId)) ||
+          enrollments.find(e => e.modalityName && sl.notes?.includes(e.modalityName)) ||
+          enrollments[0];
+        return matchedEnr ? isDateOnOrAfterStartDate(date, matchedEnr.startDate) : false;
       })
     : [];
 
   const removedSet = new Set(existing?.removedStudentIds || []);
-  const presentIds = new Set(baseStudents.map(sl => sl.studentId));
+  const presentEnrollmentKeys = new Set<string>();
+  const presentModalityKeys = new Set<string>();
+  const presentLegacyIds = new Set<string>();
 
-  // Projeta alunos ativos cuja matrícula inclui este dia da semana, horário, professor e Data de Início
+  baseStudents.forEach(sl => {
+    if (sl.enrollmentId) {
+      presentEnrollmentKeys.add(`${sl.studentId}::${sl.enrollmentId}`);
+    }
+    if (sl.modalityId) {
+      presentModalityKeys.add(`${sl.studentId}::${sl.modalityId}`);
+    }
+    if (!sl.enrollmentId && !sl.modalityId) {
+      presentLegacyIds.add(sl.studentId);
+    }
+  });
+
+  // Projeta todas as matrículas ativas cujos dias/horários/professor coincidam com esta sessão
   students.forEach(st => {
-    if (st.status !== 'ativo' || !st.enrollment) return;
-    if (!isDateOnOrAfterStartDate(date, st.enrollment.startDate)) return;
+    if (st.status !== 'ativo') return;
     if (removedSet.has(st.id)) return;
-    if (presentIds.has(st.id)) return;
 
-    const slots = getEnrollmentSlots(st.enrollment);
-    const matchedSlot = slots.find(
-      sl =>
-        sl.time === time &&
-        instructorMatchesSlot(sl, instructor) &&
-        DAY_ALIAS_TO_NUMBER[normalizeText(sl.day)] === dayOfWeek
-    );
-    if (!matchedSlot) return;
+    const enrollments = getStudentEnrollments(st);
+    enrollments.forEach((enr, index) => {
+      if (!isDateOnOrAfterStartDate(date, enr.startDate)) return;
 
-    baseStudents.push({
-      id: `slot-${st.id}-${date}-${time.replace(':', '')}`,
-      studentId: st.id,
-      studentName: st.name,
-      studentPhone: st.phone,
-      studentPhoto: st.photoUrl,
-      attendanceStatus: 'agendado',
-      notes: `Matrícula: ${st.enrollment.modalityName} (${matchedSlot.day} ${time})`,
+      const enrId = enr.id || `${st.id}__enr_${index}`;
+      if (
+        presentEnrollmentKeys.has(`${st.id}::${enrId}`) ||
+        (enr.modalityId && presentModalityKeys.has(`${st.id}::${enr.modalityId}`)) ||
+        presentLegacyIds.has(st.id)
+      ) {
+        return;
+      }
+
+      const slots = getEnrollmentSlots(enr);
+      const matchedSlot = slots.find(
+        sl =>
+          sl.time === time &&
+          instructorMatchesSlot(sl, instructor) &&
+          DAY_ALIAS_TO_NUMBER[normalizeText(sl.day)] === dayOfWeek
+      );
+      if (!matchedSlot) return;
+
+      baseStudents.push({
+        id: `slot-${st.id}-${date}-${time.replace(':', '')}-${enrId.slice(-6)}`,
+        studentId: st.id,
+        studentName: st.name,
+        studentPhone: st.phone,
+        studentPhoto: st.photoUrl,
+        enrollmentId: enrId,
+        modalityId: enr.modalityId,
+        modalityName: enr.modalityName,
+        attendanceStatus: 'agendado',
+        notes: `Matrícula: ${enr.modalityName} (${matchedSlot.day} ${time})`,
+      });
+
+      presentEnrollmentKeys.add(`${st.id}::${enrId}`);
+      if (enr.modalityId) {
+        presentModalityKeys.add(`${st.id}::${enr.modalityId}`);
+      }
     });
-    presentIds.add(st.id);
   });
 
   if (existing) {
@@ -172,12 +214,10 @@ export function getProjectedSessionsForDate(params: {
       .forEach(s => timesSet.add(s.time));
 
     students.forEach(st => {
-      if (
-        st.status === 'ativo' &&
-        st.enrollment &&
-        isDateOnOrAfterStartDate(date, st.enrollment.startDate)
-      ) {
-        const slots = getEnrollmentSlots(st.enrollment);
+      if (st.status !== 'ativo') return;
+      getStudentEnrollments(st).forEach(enr => {
+        if (!isDateOnOrAfterStartDate(date, enr.startDate)) return;
+        const slots = getEnrollmentSlots(enr);
         slots.forEach(sl => {
           if (
             sl.time &&
@@ -187,7 +227,7 @@ export function getProjectedSessionsForDate(params: {
             timesSet.add(sl.time);
           }
         });
-      }
+      });
     });
 
     timesSet.forEach(time => {

@@ -1,5 +1,6 @@
 import { Instructor, MainNavigation, Student, UserAccount } from '../types/studio';
 import { getInstructorShareForEnrollment } from './enrollmentSchedule';
+import { getStudentEnrollments } from './studentEnrollments';
 
 export interface PermissionDefinition {
   id: string;
@@ -172,8 +173,9 @@ export function studentBelongsToInstructor(
   student: Student,
   instructor: Instructor | null | undefined
 ): boolean {
-  if (!instructor || !student.enrollment) return false;
-  return getInstructorShareForEnrollment(student.enrollment, instructor).share > 0;
+  if (!instructor) return false;
+  const enrollments = getStudentEnrollments(student);
+  return enrollments.some((enr) => getInstructorShareForEnrollment(enr, instructor).share > 0);
 }
 
 export function filterStudentsForUser(
@@ -186,7 +188,8 @@ export function filterStudentsForUser(
   const ownInstructor = resolveUserInstructor(user, instructors);
   if (!ownInstructor) return [];
   return students.filter((student) => {
-    if (!student.enrollment) {
+    const enrollments = getStudentEnrollments(student);
+    if (enrollments.length === 0) {
       return Boolean(options?.includeUnassigned);
     }
     return studentBelongsToInstructor(student, ownInstructor);

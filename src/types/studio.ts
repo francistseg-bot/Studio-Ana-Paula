@@ -48,6 +48,7 @@ export interface MonthlyEnrollmentPaymentRecord {
 }
 
 export interface Enrollment {
+  id?: string; // Identificador estável da matrícula (suporta múltiplas matrículas no mesmo aluno)
   modalityId: string;
   modalityName: string;
   daysPerWeek: number;
@@ -97,7 +98,8 @@ export interface Student {
   consentImageUse: boolean; // Autoriza uso de imagem em redes sociais
   consentMedicalCertificate: boolean; // Ciente de apresentar anualmente atestado de aptidão física
   status: 'ativo' | 'inativo';
-  enrollment?: Enrollment;
+  enrollment?: Enrollment; // Matrícula principal (mantida sincronizada para compatibilidade)
+  enrollments?: Enrollment[]; // Lista completa de matrículas/modalidades vinculadas ao mesmo aluno
   signature?: string; // Base64 image
   createdAt: string;
 }
@@ -191,6 +193,9 @@ export interface ClassStudentSlot {
   studentName: string;
   studentPhone: string;
   studentPhoto?: string;
+  enrollmentId?: string;
+  modalityId?: string;
+  modalityName?: string;
   attendanceStatus: AttendanceStatus;
   isReplacement?: boolean; // Se é aula de reposição
   originalInstructorId?: string; // Professor de origem do aluno

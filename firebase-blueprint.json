@@ -27,7 +27,9 @@
         "name": { "type": "string" },
         "birthDate": { "type": "string" },
         "cpf": { "type": "string" },
-        "status": { "type": "string" }
+        "status": { "type": "string" },
+        "enrollment": { "type": "object" },
+        "enrollments": { "type": "array" }
       },
       "required": ["id", "name", "status"]
     },

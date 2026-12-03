@@ -25,6 +25,7 @@ import {
   calculateInstructorCommission,
   getCommissionPeriodKey,
 } from '../../utils/commissionCalculator';
+import { getStudentEnrollments } from '../../utils/studentEnrollments';
 
 interface EditarComissaoAlunosModalProps {
   isOpen: boolean;
@@ -179,13 +180,18 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
   const handleSelectStudentForAddition = (studentId: string) => {
     setSelectedAddStudentId(studentId);
     const st = students.find(s => s.id === studentId);
-    if (st && st.enrollment?.monthlyFee) {
+    const enrollments = st ? getStudentEnrollments(st) : [];
+    const totalFee = enrollments.reduce((acc, e) => acc + (e.monthlyFee || 0), 0);
+    if (st && totalFee > 0) {
       // Sugere metade da comissão padrão como ponto de partida (comum quando aluno divide entre 2 professores)
-      const fullComm = (st.enrollment.monthlyFee * (instructor.commissionPercentage || 40)) / 100;
+      const fullComm = (totalFee * (instructor.commissionPercentage || 40)) / 100;
+      const instSummary = Array.from(
+        new Set(enrollments.map(e => e.instructorName).filter(Boolean))
+      ).join(' / ');
       setAddAmount((Math.round((fullComm / 2) * 100) / 100).toFixed(2));
       setAddNotes(
-        st.enrollment.instructorName
-          ? `Atendimento compartilhado (matrícula principal: ${st.enrollment.instructorName})`
+        instSummary
+          ? `Atendimento compartilhado (matrícula principal: ${instSummary})`
           : 'Atendimento compartilhado'
       );
     } else {
@@ -527,14 +533,21 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
                     className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-2 text-xs text-zinc-800 focus:outline-none focus:ring-1 focus:ring-teal-600 min-h-[40px]"
                   >
                     <option value="">-- Selecione um aluno --</option>
-                    {availableStudentsToAdd.map(st => (
-                      <option key={st.id} value={st.id}>
-                        {st.name}
-                        {st.enrollment?.instructorName
-                          ? ` (Matrícula: ${st.enrollment.instructorName} · R$ ${st.enrollment.monthlyFee.toFixed(2)})`
-                          : ''}
-                      </option>
-                    ))}
+                    {availableStudentsToAdd.map(st => {
+                      const stEnrollments = getStudentEnrollments(st);
+                      const stTotalFee = stEnrollments.reduce((acc, e) => acc + (e.monthlyFee || 0), 0);
+                      const stInstructors = Array.from(
+                        new Set(stEnrollments.map(e => e.instructorName).filter(Boolean))
+                      ).join(' / ');
+                      return (
+                        <option key={st.id} value={st.id}>
+                          {st.name}
+                          {stInstructors
+                            ? ` (Matrícula: ${stInstructors} · R$ ${stTotalFee.toFixed(2)})`
+                            : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 

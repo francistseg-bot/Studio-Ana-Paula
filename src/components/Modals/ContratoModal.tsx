@@ -11,7 +11,9 @@ import {
   getEnrollmentOriginalFee,
   getEnrollmentRecurringDiscountPercent,
   hasEnrollmentRecurringDiscount,
+  roundCurrency,
 } from '../../utils/enrollmentPricing';
+import { getStudentEnrollments } from '../../utils/studentEnrollments';
 
 interface ContratoModalProps {
   student: Student;
@@ -27,7 +29,8 @@ export function generateContractText(student: Student, company: CompanyData): st
     year: 'numeric'
   }).format(new Date());
 
-  const enrollment = student.enrollment;
+  const enrollments = getStudentEnrollments(student);
+  const enrollment = enrollments[0];
 
   let text = company.contractTemplate;
 
@@ -49,24 +52,63 @@ export function generateContractText(student: Student, company: CompanyData): st
   text = text.replace(/{{TEL_EMERGENCIA}}/g, student.emergencyPhone || 'Não informado');
   text = text.replace(/{{OBSERVACOES_CLINICAS}}/g, student.observations || 'Nenhuma restrição registrada.');
 
-  text = text.replace(/{{MODALIDADE_NOME}}/g, enrollment?.modalityName || 'Pilates em Aparelhos');
-  text = text.replace(/{{DIAS_SEMANA}}/g, String(enrollment?.daysPerWeek || 2));
-  text = text.replace(/{{DIAS_ESCOLHIDOS}}/g, enrollment?.scheduleDays.join(', ') || 'A combinar');
-  text = text.replace(/{{HORARIO_AULA}}/g, enrollment ? formatEnrollmentTimesForContract(enrollment) : 'A combinar');
-  text = text.replace(/{{PROFESSOR_RESPONSAVEL}}/g, enrollment ? formatEnrollmentInstructorsSummary(enrollment) : 'Dra. Ana Paula Rodrigues');
-  const originalFee = enrollment ? getEnrollmentOriginalFee(enrollment) : 380;
-  const discountedFee = enrollment ? getEnrollmentDiscountedFee(enrollment) : 380;
-  const hasRecDiscount = enrollment ? hasEnrollmentRecurringDiscount(enrollment) : false;
-  const discPct = enrollment ? getEnrollmentRecurringDiscountPercent(enrollment) : 0;
+  const modalidadesJoined =
+    enrollments.length > 0
+      ? enrollments.map((e) => e.modalityName).join(' + ')
+      : 'Pilates em Aparelhos';
+  const totalDaysWeek =
+    enrollments.length > 0
+      ? enrollments.reduce((acc, e) => acc + (e.daysPerWeek || 0), 0)
+      : 2;
+  const allDaysJoined =
+    enrollments.length > 1
+      ? enrollments.map((e) => `${e.modalityName}: ${e.scheduleDays.join(', ')}`).join(' | ')
+      : enrollment?.scheduleDays.join(', ') || 'A combinar';
+  const allTimesJoined =
+    enrollments.length > 1
+      ? enrollments.map((e) => `${e.modalityName}: ${formatEnrollmentTimesForContract(e)}`).join(' | ')
+      : enrollment
+      ? formatEnrollmentTimesForContract(enrollment)
+      : 'A combinar';
+  const allInstructorsJoined =
+    enrollments.length > 0
+      ? Array.from(
+          new Set(
+            enrollments.map((e) => formatEnrollmentInstructorsSummary(e)).filter(Boolean)
+          )
+        ).join(' / ')
+      : 'Dra. Ana Paula Rodrigues';
 
+  const originalFee =
+    enrollments.length > 0
+      ? roundCurrency(enrollments.reduce((acc, e) => acc + getEnrollmentOriginalFee(e), 0))
+      : 380;
+  const discountedFee =
+    enrollments.length > 0
+      ? roundCurrency(enrollments.reduce((acc, e) => acc + getEnrollmentDiscountedFee(e), 0))
+      : 380;
+  const hasRecDiscount = enrollments.some((e) => hasEnrollmentRecurringDiscount(e));
+  const discPct = enrollment ? getEnrollmentRecurringDiscountPercent(enrollment) : 0;
+  const dueDaysJoined =
+    enrollments.length > 0
+      ? Array.from(new Set(enrollments.map((e) => e.dueDay))).join(', ')
+      : '10';
+
+  text = text.replace(/{{MODALIDADE_NOME}}/g, modalidadesJoined);
+  text = text.replace(/{{DIAS_SEMANA}}/g, String(totalDaysWeek));
+  text = text.replace(/{{DIAS_ESCOLHIDOS}}/g, allDaysJoined);
+  text = text.replace(/{{HORARIO_AULA}}/g, allTimesJoined);
+  text = text.replace(/{{PROFESSOR_RESPONSAVEL}}/g, allInstructorsJoined);
   text = text.replace(/{{VALOR_MENSALIDADE}}/g, discountedFee.toFixed(2));
   text = text.replace(
     /{{VALOR_EXTENSO}}/g,
     hasRecDiscount
-      ? `${discountedFee.toFixed(2)} reais — valor integral R$ ${originalFee.toFixed(2)} com ${discPct}% de desconto${enrollment?.recurringDiscountReason ? ` (${enrollment.recurringDiscountReason})` : ''}`
+      ? enrollments.length > 1
+        ? `${discountedFee.toFixed(2)} reais (soma das modalidades — valor integral R$ ${originalFee.toFixed(2)} com desconto aplicado)`
+        : `${discountedFee.toFixed(2)} reais — valor integral R$ ${originalFee.toFixed(2)} com ${discPct}% de desconto${enrollment?.recurringDiscountReason ? ` (${enrollment.recurringDiscountReason})` : ''}`
       : `${originalFee.toFixed(2)} reais`
   );
-  text = text.replace(/{{DIA_VENCIMENTO}}/g, String(enrollment?.dueDay || 10));
+  text = text.replace(/{{DIA_VENCIMENTO}}/g, dueDaysJoined);
 
   // Consents & Questions (Sim / Não)
   const termoImagem = student.consentImageUse

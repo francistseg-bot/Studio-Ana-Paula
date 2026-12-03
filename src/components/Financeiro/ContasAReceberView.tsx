@@ -44,6 +44,11 @@ import {
   hasEnrollmentRecurringDiscount,
   roundCurrency,
 } from '../../utils/enrollmentPricing';
+import {
+  getStudentEnrollments,
+  getStudentPeriodFinancialSummary,
+  StudentPeriodFinancialSummary,
+} from '../../utils/studentEnrollments';
 
 const PAYMENT_METHODS: { value: PaymentMethod; label: string; icon: React.ReactNode }[] = [
   { value: 'Pix', label: 'Pix', icon: <QrCode className="w-3.5 h-3.5" /> },
@@ -60,7 +65,8 @@ interface ContasAReceberViewProps {
     paidAmount?: number,
     paymentDate?: string,
     paymentMethod?: PaymentMethod,
-    targetPeriod?: { month: number; year: number }
+    targetPeriod?: { month: number; year: number },
+    targetEnrollmentId?: string
   ) => void;
   onUpdateFee?: (
     studentId: string,
@@ -70,9 +76,10 @@ interface ContasAReceberViewProps {
       hasRecurringDiscount: boolean;
       recurringDiscountPercent: number;
       recurringDiscountReason?: string;
-    }
+    },
+    targetEnrollmentId?: string
   ) => void;
-  onDeleteEnrollment?: (studentId: string) => void;
+  onDeleteEnrollment?: (studentId: string, targetEnrollmentId?: string) => void;
 }
 
 export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
@@ -99,6 +106,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
 
   // Modal para Baixa com Desconto e Data Efetiva
   const [baixaModalStudent, setBaixaModalStudent] = useState<Student | null>(null);
+  const [baixaTargetId, setBaixaTargetId] = useState<'ALL' | string>('ALL');
   const [effectivePaidAmount, setEffectivePaidAmount] = useState<string>('');
   const [discountAmountInput, setDiscountAmountInput] = useState<string>('0.00');
   const [effectivePaymentDate, setEffectivePaymentDate] = useState<string>(todayIso);
@@ -106,158 +114,169 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
 
   // Modal para Edição da Mensalidade e Desconto Recorrente
   const [editModalStudent, setEditModalStudent] = useState<Student | null>(null);
+  const [editTargetEnrollmentId, setEditTargetEnrollmentId] = useState<string>('');
   const [editFee, setEditFee] = useState<string>('');
   const [editDueDay, setEditDueDay] = useState<string>('10');
   const [editHasDiscount, setEditHasDiscount] = useState<boolean>(false);
   const [editDiscountPercent, setEditDiscountPercent] = useState<string>('5');
   const [editDiscountReason, setEditDiscountReason] = useState<string>('Indicação / Matrícula em Família');
 
-  const activeStudentsWithEnrollment = students.filter(
-    (s) =>
-      s.status === 'ativo' &&
-      s.enrollment &&
-      isEnrollmentActiveInPeriod(s.enrollment, selectedMonth, selectedYear, s.createdAt)
+  const activeStudentSummaries: StudentPeriodFinancialSummary[] = students
+    .filter((s) => s.status === 'ativo')
+    .map((s) => getStudentPeriodFinancialSummary(s, selectedMonth, selectedYear, currentDate))
+    .filter((summary) => summary.activeCount > 0);
+
+  const totalActiveEnrollmentsCount = activeStudentSummaries.reduce(
+    (acc, sum) => acc + sum.activeCount,
+    0
   );
 
-  const filteredStudents = activeStudentsWithEnrollment.filter((student) => {
-    const matchesSearch = student.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+  const filteredSummaries = activeStudentSummaries.filter((summary) => {
+    const { student, activeEnrollments, status } = summary;
+    const matchesSearch =
+      student.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       student.cpf.includes(searchTerm) ||
-      (student.enrollment?.modalityName || '').toLowerCase().includes(searchTerm.toLowerCase());
+      activeEnrollments.some((enr) =>
+        enr.modalityName.toLowerCase().includes(searchTerm.toLowerCase())
+      );
 
     if (!matchesSearch) return false;
 
-    const billing = getEffectiveBillingStatusForPeriod(
-      student.enrollment!,
-      selectedMonth,
-      selectedYear,
-      student.createdAt
-    );
-
     if (filterStatus === 'em_dia') {
-      return billing.status === 'pago';
+      return status === 'pago';
     }
     if (filterStatus === 'a_vencer') {
-      return billing.status === 'a_vencer';
+      return status === 'a_vencer';
     }
     if (filterStatus === 'atrasado') {
-      return billing.status === 'vencido';
+      return status === 'vencido';
     }
     return true;
   });
 
-  // Cálculos Gerais de Recebimento na competência selecionada (Mês/Ano)
-  // 1. Previsto Original (Tabela Integral) vs Previsto com Descontos Recorrentes
-  const totalPrevistoOriginal = activeStudentsWithEnrollment.reduce(
-    (acc, s) => acc + getEnrollmentOriginalFee(s.enrollment), 0
+  // Cálculos Gerais de Recebimento consolidados na competência selecionada (Mês/Ano)
+  const totalPrevistoOriginal = roundCurrency(
+    activeStudentSummaries.reduce((acc, s) => acc + s.originalTotal, 0)
   );
-  const totalPrevisto = activeStudentsWithEnrollment.reduce(
-    (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
+  const totalPrevisto = roundCurrency(
+    activeStudentSummaries.reduce((acc, s) => acc + s.discountedTotal, 0)
+  );
+  const totalQuitadoEmDia = roundCurrency(
+    activeStudentSummaries.reduce((acc, s) => acc + s.paidTotal, 0)
+  );
+  const totalDescontosConcedidos = roundCurrency(
+    activeStudentSummaries.reduce(
+      (acc, s) => acc + Math.max(0, roundCurrency(s.originalTotal - (s.paidTotal + s.pendingTotal))),
+      0
+    )
+  );
+  const totalAVencer = roundCurrency(
+    activeStudentSummaries.reduce((acc, s) => acc + s.aVencerTotal, 0)
+  );
+  const totalEmAtraso = roundCurrency(
+    activeStudentSummaries.reduce((acc, s) => acc + s.vencidoTotal, 0)
   );
 
-  // 2. Recebido Efetivo na competência: considera apenas baixas registradas no mês selecionado
-  const totalQuitadoEmDia = activeStudentsWithEnrollment.reduce((acc, s) => {
-    const billing = getEffectiveBillingStatusForPeriod(
-      s.enrollment!,
-      selectedMonth,
-      selectedYear,
-      s.createdAt
-    );
-    if (billing.status !== 'pago') return acc;
-    return acc + (billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(s.enrollment));
-  }, 0);
+  const getBaixaBaseValues = (student: Student, targetId: 'ALL' | string) => {
+    const summary = getStudentPeriodFinancialSummary(student, selectedMonth, selectedYear, currentDate);
+    if (targetId !== 'ALL') {
+      const targetEval = summary.evaluations.find((ev) => ev.enrollmentId === targetId);
+      if (targetEval) {
+        return {
+          summary,
+          targetEval,
+          originalFee: targetEval.originalFee,
+          discountedFee: targetEval.discountedFee,
+          isPaid: targetEval.billing.status === 'pago',
+          currentPaid:
+            targetEval.billing.status === 'pago' && targetEval.billing.effectivePaidAmount !== undefined
+              ? targetEval.billing.effectivePaidAmount
+              : targetEval.discountedFee,
+          paymentDate:
+            targetEval.billing.paymentDate ||
+            (periodBounds.periodKey === todayYm
+              ? todayIso
+              : targetEval.billing.dueDateIso || periodBounds.endDateIso),
+          paymentMethod: targetEval.billing.paymentMethod || ('Pix' as PaymentMethod),
+        };
+      }
+    }
 
-  // 3. Descontos Comerciais Totais Concedidos (recorrentes na matrícula + pontuais na baixa do período)
-  const totalDescontosConcedidos = activeStudentsWithEnrollment.reduce((acc, s) => {
-    const enr = s.enrollment!;
-    const originalFee = getEnrollmentOriginalFee(enr);
-    const discountedFee = getEnrollmentDiscountedFee(enr);
-    const billing = getEffectiveBillingStatusForPeriod(enr, selectedMonth, selectedYear, s.createdAt);
-    const expectedOrPaid =
-      billing.status === 'pago'
-        ? billing.effectivePaidAmount ?? discountedFee
-        : discountedFee;
-    return acc + Math.max(0, roundCurrency(originalFee - expectedOrPaid));
-  }, 0);
+    const isPaid = summary.status === 'pago';
+    const currentPaid = isPaid ? summary.paidTotal : summary.discountedTotal;
+    return {
+      summary,
+      targetEval: undefined,
+      originalFee: summary.originalTotal,
+      discountedFee: summary.discountedTotal,
+      isPaid,
+      currentPaid,
+      paymentDate:
+        summary.latestPaymentDate ||
+        (periodBounds.periodKey === todayYm
+          ? todayIso
+          : summary.earliestDueDateIso || periodBounds.endDateIso),
+      paymentMethod: summary.paymentMethods[0] || ('Pix' as PaymentMethod),
+    };
+  };
 
-  // 4. A Vencer (No Prazo: vencimento >= Hoje e ainda não pago na competência)
-  const totalAVencer = activeStudentsWithEnrollment
-    .filter(
-      (s) =>
-        getEffectiveBillingStatusForPeriod(s.enrollment!, selectedMonth, selectedYear, s.createdAt).status === 'a_vencer'
-    )
-    .reduce((acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0);
-
-  // 5. Vencidos / Em Atraso: somente mensalidades não pagas cujo vencimento já passou de Hoje
-  const totalEmAtraso = activeStudentsWithEnrollment
-    .filter(
-      (s) =>
-        getEffectiveBillingStatusForPeriod(s.enrollment!, selectedMonth, selectedYear, s.createdAt).status === 'vencido'
-    )
-    .reduce((acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0);
-
-  const handleOpenBaixa = (student: Student) => {
-    setBaixaModalStudent(student);
-    const enr = student.enrollment;
-    const discountedFee = getEnrollmentDiscountedFee(enr);
-    const billing = enr
-      ? getEffectiveBillingStatusForPeriod(enr, selectedMonth, selectedYear, student.createdAt)
-      : null;
-    const isAlreadyPaid = billing?.status === 'pago';
-    const currentPaid =
-      isAlreadyPaid && billing?.effectivePaidAmount !== undefined
-        ? billing.effectivePaidAmount
-        : discountedFee;
-    setEffectivePaidAmount(currentPaid.toFixed(2));
-    const punctualDiscount = Math.max(0, roundCurrency(discountedFee - currentPaid));
+  const applyBaixaTarget = (student: Student, targetId: 'ALL' | string) => {
+    setBaixaTargetId(targetId);
+    const info = getBaixaBaseValues(student, targetId);
+    setEffectivePaidAmount(info.currentPaid.toFixed(2));
+    const punctualDiscount = Math.max(0, roundCurrency(info.discountedFee - info.currentPaid));
     setDiscountAmountInput(punctualDiscount > 0 ? punctualDiscount.toFixed(2) : '0.00');
-    setEffectivePaymentDate(
-      billing?.paymentDate ||
-        (periodBounds.periodKey === todayYm ? todayIso : billing?.dueDateIso || periodBounds.endDateIso)
-    );
-    setSelectedPaymentMethod(billing?.paymentMethod || 'Pix');
+    setEffectivePaymentDate(info.paymentDate);
+    setSelectedPaymentMethod(info.paymentMethod);
+  };
+
+  const handleOpenBaixa = (student: Student, initialTargetId: 'ALL' | string = 'ALL') => {
+    setBaixaModalStudent(student);
+    applyBaixaTarget(student, initialTargetId);
   };
 
   const handlePaidAmountChange = (val: string) => {
     setEffectivePaidAmount(val);
-    if (!baixaModalStudent?.enrollment) return;
-    const baseChargeFee = getEnrollmentDiscountedFee(baixaModalStudent.enrollment);
+    if (!baixaModalStudent) return;
+    const { discountedFee } = getBaixaBaseValues(baixaModalStudent, baixaTargetId);
     const parsedPaid = parseFloat(val);
     if (!isNaN(parsedPaid)) {
-      const diff = Math.max(0, roundCurrency(baseChargeFee - parsedPaid));
+      const diff = Math.max(0, roundCurrency(discountedFee - parsedPaid));
       setDiscountAmountInput(diff.toFixed(2));
     }
   };
 
   const handleDiscountAmountChange = (val: string) => {
     setDiscountAmountInput(val);
-    if (!baixaModalStudent?.enrollment) return;
-    const baseChargeFee = getEnrollmentDiscountedFee(baixaModalStudent.enrollment);
+    if (!baixaModalStudent) return;
+    const { discountedFee } = getBaixaBaseValues(baixaModalStudent, baixaTargetId);
     const parsedDiscount = parseFloat(val);
     if (!isNaN(parsedDiscount)) {
-      const newPaid = Math.max(0, roundCurrency(baseChargeFee - parsedDiscount));
+      const newPaid = Math.max(0, roundCurrency(discountedFee - parsedDiscount));
       setEffectivePaidAmount(newPaid.toFixed(2));
     }
   };
 
   const handleApplyQuickDiscount = (discVal: number) => {
-    if (!baixaModalStudent?.enrollment) return;
-    const baseChargeFee = getEnrollmentDiscountedFee(baixaModalStudent.enrollment);
-    const newPaid = Math.max(0, roundCurrency(baseChargeFee - discVal));
+    if (!baixaModalStudent) return;
+    const { discountedFee } = getBaixaBaseValues(baixaModalStudent, baixaTargetId);
+    const newPaid = Math.max(0, roundCurrency(discountedFee - discVal));
     setEffectivePaidAmount(newPaid.toFixed(2));
     setDiscountAmountInput(discVal.toFixed(2));
   };
 
   const handleConfirmBaixa = () => {
     if (baixaModalStudent) {
+      const { discountedFee } = getBaixaBaseValues(baixaModalStudent, baixaTargetId);
       const parsed = parseFloat(effectivePaidAmount);
-      const baseChargeFee = getEnrollmentDiscountedFee(baixaModalStudent.enrollment);
-      const finalPaid = !isNaN(parsed) && parsed >= 0 ? roundCurrency(parsed) : baseChargeFee;
+      const finalPaid = !isNaN(parsed) && parsed >= 0 ? roundCurrency(parsed) : discountedFee;
       onTogglePaid(
         baixaModalStudent.id,
         finalPaid,
         effectivePaymentDate,
         selectedPaymentMethod,
-        { month: selectedMonth, year: selectedYear }
+        { month: selectedMonth, year: selectedYear },
+        baixaTargetId === 'ALL' ? undefined : baixaTargetId
       );
       setBaixaModalStudent(null);
     }
@@ -265,44 +284,73 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
 
   const handleEstornarBaixa = () => {
     if (baixaModalStudent) {
-      if (confirm(`Deseja estornar a baixa de ${baixaModalStudent.name} referente a ${periodBounds.monthName}/${selectedYear}? O status voltará para A Vencer ou Vencido conforme a data de vencimento.`)) {
-        onTogglePaid(baixaModalStudent.id, undefined, undefined, undefined, {
-          month: selectedMonth,
-          year: selectedYear,
-        });
+      const targetLabel =
+        baixaTargetId === 'ALL'
+          ? 'todas as matrículas ativas'
+          : getStudentEnrollments(baixaModalStudent).find((e) => e.id === baixaTargetId)?.modalityName || 'a matrícula selecionada';
+      if (
+        confirm(
+          `Deseja estornar a baixa de ${baixaModalStudent.name} (${targetLabel}) referente a ${periodBounds.monthName}/${selectedYear}?`
+        )
+      ) {
+        onTogglePaid(
+          baixaModalStudent.id,
+          undefined,
+          undefined,
+          undefined,
+          { month: selectedMonth, year: selectedYear },
+          baixaTargetId === 'ALL' ? undefined : baixaTargetId
+        );
         setBaixaModalStudent(null);
       }
     }
   };
 
-  const handleOpenEdit = (student: Student) => {
-    setEditModalStudent(student);
-    setEditFee(getEnrollmentOriginalFee(student.enrollment).toString());
-    setEditDueDay((student.enrollment?.dueDay || 10).toString());
-    const hasDisc = hasEnrollmentRecurringDiscount(student.enrollment);
+  const loadEditFieldsForEnrollment = (student: Student, targetId: string) => {
+    const enrollments = getStudentEnrollments(student);
+    const targetEnr = enrollments.find((e) => e.id === targetId) || enrollments[0];
+    setEditTargetEnrollmentId(targetEnr?.id || '');
+    setEditFee(getEnrollmentOriginalFee(targetEnr).toString());
+    setEditDueDay((targetEnr?.dueDay || 10).toString());
+    const hasDisc = hasEnrollmentRecurringDiscount(targetEnr);
     setEditHasDiscount(hasDisc);
     setEditDiscountPercent(
-      hasDisc ? String(getEnrollmentRecurringDiscountPercent(student.enrollment)) : '5'
+      hasDisc ? String(getEnrollmentRecurringDiscountPercent(targetEnr)) : '5'
     );
     setEditDiscountReason(
-      student.enrollment?.recurringDiscountReason || 'Indicação / Matrícula em Família'
+      targetEnr?.recurringDiscountReason || 'Indicação / Matrícula em Família'
     );
+  };
+
+  const handleOpenEdit = (student: Student, enrollmentId?: string) => {
+    const enrollments = getStudentEnrollments(student);
+    const targetId = enrollmentId || enrollments[0]?.id || '';
+    setEditModalStudent(student);
+    loadEditFieldsForEnrollment(student, targetId);
   };
 
   const handleSaveEdit = () => {
     if (editModalStudent && onUpdateFee) {
-      const fee = parseFloat(editFee) || getEnrollmentOriginalFee(editModalStudent.enrollment);
+      const enrollments = getStudentEnrollments(editModalStudent);
+      const targetEnr = enrollments.find((e) => e.id === editTargetEnrollmentId) || enrollments[0];
+      const fee = parseFloat(editFee) || getEnrollmentOriginalFee(targetEnr);
       const parsedDay = parseInt(editDueDay, 10);
-      const safeDay = !isNaN(parsedDay) ? Math.min(31, Math.max(1, parsedDay)) : (editModalStudent.enrollment?.dueDay || 10);
+      const safeDay = !isNaN(parsedDay) ? Math.min(31, Math.max(1, parsedDay)) : (targetEnr?.dueDay || 10);
       const parsedPct = editHasDiscount
         ? Math.min(100, Math.max(0, parseFloat(editDiscountPercent.replace(',', '.')) || 0))
         : 0;
       const hasValidDisc = editHasDiscount && parsedPct > 0;
-      onUpdateFee(editModalStudent.id, fee, safeDay, {
-        hasRecurringDiscount: hasValidDisc,
-        recurringDiscountPercent: hasValidDisc ? parsedPct : 0,
-        recurringDiscountReason: hasValidDisc && editDiscountReason.trim() ? editDiscountReason.trim() : undefined,
-      });
+      onUpdateFee(
+        editModalStudent.id,
+        fee,
+        safeDay,
+        {
+          hasRecurringDiscount: hasValidDisc,
+          recurringDiscountPercent: hasValidDisc ? parsedPct : 0,
+          recurringDiscountReason: hasValidDisc && editDiscountReason.trim() ? editDiscountReason.trim() : undefined,
+        },
+        targetEnr?.id
+      );
       setEditModalStudent(null);
     }
   };
@@ -435,7 +483,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                   : 'bg-white border border-zinc-200 text-zinc-600 hover:bg-zinc-100'
               }`}
             >
-              Todos ({activeStudentsWithEnrollment.length})
+              Todos ({activeStudentSummaries.length} · {totalActiveEnrollmentsCount} matr.)
             </button>
             <button
               onClick={() => setFilterStatus('em_dia')}
@@ -490,32 +538,52 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 text-zinc-800">
-              {filteredStudents.length === 0 ? (
+              {filteredSummaries.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-8 text-center text-zinc-400 italic">
                     Nenhum aluno localizado com os filtros selecionados.
                   </td>
                 </tr>
               ) : (
-                filteredStudents.map((student) => {
-                  const enr = student.enrollment!;
-                  const billing = getEffectiveBillingStatusForPeriod(
-                    enr,
-                    selectedMonth,
-                    selectedYear,
-                    student.createdAt
+                filteredSummaries.map((summary) => {
+                  const {
+                    student,
+                    evaluations,
+                    activeCount,
+                    paidCount,
+                    isPartiallyPaid,
+                    status,
+                    originalTotal,
+                    discountedTotal,
+                    paidTotal,
+                    pendingTotal,
+                    earliestDueDateIso,
+                    maxDaysOverdue,
+                    minDaysUntilDue,
+                    latestPaymentDate,
+                    paymentMethods,
+                  } = summary;
+
+                  const isPaid = status === 'pago';
+                  const isUpcoming = status === 'a_vencer';
+                  const isOverdue = status === 'vencido';
+                  const formattedDueDate = earliestDueDateIso
+                    ? earliestDueDateIso.split('-').reverse().join('/')
+                    : '-';
+                  const uniqueDueDays = Array.from(
+                    new Set(evaluations.map((ev) => ev.enrollment.dueDay))
                   );
-                  const isPaid = billing.status === 'pago';
-                  const isUpcoming = billing.status === 'a_vencer';
-                  const isOverdue = billing.status === 'vencido';
-                  const formattedDueDate = billing.dueDateIso.split('-').reverse().join('/');
+                  const displayedPaidOrExpected = isPaid ? paidTotal : discountedTotal;
+                  const totalDiscountFromOriginal = roundCurrency(
+                    Math.max(0, originalTotal - (isPaid ? paidTotal : discountedTotal))
+                  );
 
                   return (
                     <tr key={student.id} className="hover:bg-zinc-50/70 transition-colors">
                       
                       {/* Farol Visual Solicitado (Verde = Pago / Âmbar = A Vencer / Vermelho = Vencido) */}
-                      <td className="p-3.5">
-                        <div className="flex items-center gap-2">
+                      <td className="p-3.5 align-top">
+                        <div className="flex items-center gap-2 pt-1">
                           <span
                             className={`w-3.5 h-3.5 rounded-full shrink-0 shadow-xs ring-2 ${
                               isOverdue
@@ -536,127 +604,167 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                       </td>
 
                       {/* Aluno */}
-                      <td className="p-3.5">
-                        <div className="font-bold text-zinc-900 text-sm">
-                          {student.name}
+                      <td className="p-3.5 align-top">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-zinc-900 text-sm">
+                            {student.name}
+                          </span>
+                          {activeCount > 1 && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                              {activeCount} matrículas
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[11px] text-zinc-500 flex items-center gap-2">
+                        <div className="text-[11px] text-zinc-500 flex items-center gap-2 mt-0.5">
                           <span>CPF: {student.cpf}</span>
                           <span>·</span>
                           <span>Tel: {student.phone}</span>
                         </div>
                       </td>
 
-                      {/* Modalidade */}
-                      <td className="p-3.5 text-zinc-700">
-                        <div className="font-medium">{enr.modalityName}</div>
-                        <span className="text-[10px] text-zinc-500 block">
-                          {formatEnrollmentScheduleSummary(enr)}
-                        </span>
+                      {/* Modalidades em Separado */}
+                      <td className="p-3.5 text-zinc-700 align-top">
+                        <div className="space-y-1.5">
+                          {evaluations.map((ev) => {
+                            const evPaid = ev.billing.status === 'pago';
+                            const evOverdue = ev.billing.status === 'vencido';
+                            return (
+                              <div
+                                key={ev.enrollmentId}
+                                className={
+                                  activeCount > 1
+                                    ? 'p-1.5 rounded-lg bg-zinc-50 border border-zinc-200/80'
+                                    : ''
+                                }
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-zinc-800">
+                                    {ev.enrollment.modalityName}
+                                  </span>
+                                  {activeCount > 1 && (
+                                    <span
+                                      className={`font-mono font-bold text-[11px] shrink-0 ${
+                                        evPaid
+                                          ? 'text-emerald-700'
+                                          : evOverdue
+                                          ? 'text-rose-700'
+                                          : 'text-zinc-800'
+                                      }`}
+                                    >
+                                      R$ {(evPaid ? ev.effectivePaidAmount : ev.discountedFee).toFixed(2)}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] text-zinc-500 block">
+                                  {formatEnrollmentScheduleSummary(ev.enrollment)}
+                                  {activeCount > 1 && (
+                                    <span className="ml-1.5 font-semibold">
+                                      · {evPaid ? 'Pago' : evOverdue ? 'Vencido' : `Venc. dia ${ev.enrollment.dueDay}`}
+                                    </span>
+                                  )}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
                       </td>
 
-                      {/* Professor */}
-                      <td className="p-3.5 text-zinc-700 font-medium">
-                        <div>{formatEnrollmentInstructorsSummary(enr)}</div>
-                        {getEnrollmentInstructorShares(enr).length > 1 && (
-                          <span className="text-[10px] text-teal-700 font-semibold block">
-                            Comissão rateada
-                          </span>
-                        )}
+                      {/* Professores */}
+                      <td className="p-3.5 text-zinc-700 font-medium align-top">
+                        <div className="space-y-1.5">
+                          {evaluations.map((ev) => (
+                            <div key={ev.enrollmentId}>
+                              <div>{formatEnrollmentInstructorsSummary(ev.enrollment)}</div>
+                              {getEnrollmentInstructorShares(ev.enrollment).length > 1 && (
+                                <span className="text-[10px] text-teal-700 font-semibold block">
+                                  Comissão rateada
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       </td>
 
                       {/* Dia do Vencimento */}
-                      <td className="p-3.5 font-mono">
+                      <td className="p-3.5 font-mono align-top">
                         <span className="bg-zinc-100 px-2 py-1 rounded text-zinc-800 font-bold">
-                          Todo dia {enr.dueDay}
+                          {uniqueDueDays.length === 1
+                            ? `Todo dia ${uniqueDueDays[0]}`
+                            : `Dias ${uniqueDueDays.join(', ')}`}
                         </span>
                         <span className="block text-[10px] text-zinc-500 mt-1">
                           Venc.: {formattedDueDate}
                         </span>
                       </td>
 
-                      {/* Valor da Mensalidade (Original vs Desconto Recorrente vs Recebido Efetivo) */}
-                      <td className="p-3.5 font-mono">
-                        {(() => {
-                          const originalFee = getEnrollmentOriginalFee(enr);
-                          const discountedFee = getEnrollmentDiscountedFee(enr);
-                          const hasRecDiscount = hasEnrollmentRecurringDiscount(enr);
-                          const recPct = getEnrollmentRecurringDiscountPercent(enr);
-                          const paidAmount = billing.effectivePaidAmount ?? discountedFee;
-                          const totalDiscountFromOriginal = roundCurrency(
-                            Math.max(0, originalFee - paidAmount)
-                          );
-
-                          if (isPaid) {
-                            return (
-                              <div>
-                                <div className="font-extrabold text-sm text-emerald-800 flex items-center gap-1.5">
-                                  <span>R$ {paidAmount.toFixed(2)}</span>
-                                  <span className="text-[10px] font-sans font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60">
-                                    Pago
-                                  </span>
-                                </div>
-                                {(hasRecDiscount || totalDiscountFromOriginal > 0) && (
-                                  <div className="flex flex-wrap items-center gap-1.5 mt-0.5 font-sans">
-                                    <span className="line-through text-[11px] text-zinc-400 font-mono">
-                                      Orig. R$ {originalFee.toFixed(2)}
-                                    </span>
-                                    {hasRecDiscount && (
-                                      <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
-                                        -{recPct}%
-                                      </span>
-                                    )}
-                                    {totalDiscountFromOriginal > 0 && (
-                                      <span className="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 font-semibold text-[10px] border border-amber-200/70">
-                                        -R$ {totalDiscountFromOriginal.toFixed(2)} desc.
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                                {billing.paymentDate ? (
-                                  <div className="text-[10px] text-zinc-400 font-sans mt-0.5">
-                                    Baixa: {billing.paymentDate.split('-').reverse().join('/')}
-                                  </div>
-                                ) : !hasRecDiscount && totalDiscountFromOriginal === 0 ? (
-                                  <span className="text-[10px] text-zinc-400 font-sans">Integral</span>
-                                ) : null}
-                              </div>
-                            );
-                          }
-
-                          return (
-                            <div>
-                              <div className="font-bold text-sm text-zinc-900">
-                                R$ {discountedFee.toFixed(2)}
-                              </div>
-                              {hasRecDiscount && (
-                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 font-sans">
-                                  <span className="line-through text-[11px] text-zinc-400 font-mono">
-                                    Orig. R$ {originalFee.toFixed(2)}
-                                  </span>
-                                  <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
-                                    -{recPct}% {enr.recurringDiscountReason ? `(${enr.recurringDiscountReason})` : 'recorrente'}
-                                  </span>
-                                </div>
-                              )}
-                              {isUpcoming ? (
-                                <span className="text-[10px] text-amber-700 font-sans font-medium block mt-0.5">
-                                  {billing.isDueToday
-                                    ? 'Vence hoje (no prazo)'
-                                    : `Vence em ${billing.daysUntilDue} dia(s)`}
-                                </span>
-                              ) : (
-                                <span className="text-[10px] text-rose-600 font-sans font-medium block mt-0.5">
-                                  Vencido há {billing.daysOverdue} dia(s)
-                                </span>
-                              )}
+                      {/* Valor Total Consolidado (soma de todas as modalidades do aluno) */}
+                      <td className="p-3.5 font-mono align-top">
+                        {isPaid ? (
+                          <div>
+                            <div className="font-extrabold text-sm text-emerald-800 flex items-center gap-1.5">
+                              <span>R$ {paidTotal.toFixed(2)}</span>
+                              <span className="text-[10px] font-sans font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200/60">
+                                Pago
+                              </span>
                             </div>
-                          );
-                        })()}
+                            {totalDiscountFromOriginal > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 font-sans">
+                                <span className="line-through text-[11px] text-zinc-400 font-mono">
+                                  Orig. R$ {originalTotal.toFixed(2)}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 font-semibold text-[10px] border border-amber-200/70">
+                                  -R$ {totalDiscountFromOriginal.toFixed(2)} desc.
+                                </span>
+                              </div>
+                            )}
+                            {latestPaymentDate && (
+                              <div className="text-[10px] text-zinc-400 font-sans mt-0.5">
+                                Baixa: {latestPaymentDate.split('-').reverse().join('/')}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="font-bold text-sm text-zinc-900">
+                              R$ {displayedPaidOrExpected.toFixed(2)}
+                            </div>
+                            {activeCount > 1 && (
+                              <span className="text-[10px] text-indigo-700 font-sans font-semibold block">
+                                Soma de {activeCount} modalidades
+                              </span>
+                            )}
+                            {isPartiallyPaid && (
+                              <span className="text-[10px] text-emerald-700 font-sans font-semibold block mt-0.5">
+                                Pago: R$ {paidTotal.toFixed(2)} · Aberto: R$ {pendingTotal.toFixed(2)}
+                              </span>
+                            )}
+                            {totalDiscountFromOriginal > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5 mt-0.5 font-sans">
+                                <span className="line-through text-[11px] text-zinc-400 font-mono">
+                                  Orig. R$ {originalTotal.toFixed(2)}
+                                </span>
+                                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">
+                                  -R$ {totalDiscountFromOriginal.toFixed(2)}
+                                </span>
+                              </div>
+                            )}
+                            {isUpcoming ? (
+                              <span className="text-[10px] text-amber-700 font-sans font-medium block mt-0.5">
+                                {minDaysUntilDue === 0
+                                  ? 'Vence hoje (no prazo)'
+                                  : `Vence em ${minDaysUntilDue} dia(s)`}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-rose-600 font-sans font-medium block mt-0.5">
+                                Vencido há {maxDaysOverdue} dia(s)
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       {/* Status */}
-                      <td className="p-3.5">
+                      <td className="p-3.5 align-top">
                         <div className="flex flex-col items-start gap-1">
                           <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1 ${
                             isOverdue
@@ -668,12 +776,22 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                             {isOverdue ? (
                               <>
                                 <AlertCircle className="w-3.5 h-3.5" />
-                                <span>Vencido / Em Atraso</span>
+                                <span>
+                                  {isPartiallyPaid
+                                    ? `Parcial (${paidCount}/${activeCount}) · Em Atraso`
+                                    : 'Vencido / Em Atraso'}
+                                </span>
                               </>
                             ) : isUpcoming ? (
                               <>
                                 <Clock className="w-3.5 h-3.5" />
-                                <span>{billing.isDueToday ? 'Vence Hoje' : 'A Vencer (No Prazo)'}</span>
+                                <span>
+                                  {isPartiallyPaid
+                                    ? `Parcial (${paidCount}/${activeCount} pagas)`
+                                    : minDaysUntilDue === 0
+                                    ? 'Vence Hoje'
+                                    : 'A Vencer (No Prazo)'}
+                                </span>
                               </>
                             ) : (
                               <>
@@ -683,21 +801,28 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                             )}
                           </span>
 
-                          {isPaid && billing.paymentMethod && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80">
-                              {billing.paymentMethod === 'Pix' && <QrCode className="w-3 h-3 text-teal-700" />}
-                              {billing.paymentMethod === 'Dinheiro' && <Banknote className="w-3 h-3 text-teal-700" />}
-                              {(billing.paymentMethod === 'Débito' || billing.paymentMethod === 'Crédito') && (
-                                <CreditCard className="w-3 h-3 text-teal-700" />
-                              )}
-                              <span>{billing.paymentMethod}</span>
-                            </span>
+                          {paymentMethods.length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {paymentMethods.map((pm) => (
+                                <span
+                                  key={pm}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-800 border border-teal-200/80"
+                                >
+                                  {pm === 'Pix' && <QrCode className="w-3 h-3 text-teal-700" />}
+                                  {pm === 'Dinheiro' && <Banknote className="w-3 h-3 text-teal-700" />}
+                                  {(pm === 'Débito' || pm === 'Crédito') && (
+                                    <CreditCard className="w-3 h-3 text-teal-700" />
+                                  )}
+                                  <span>{pm}</span>
+                                </span>
+                              ))}
+                            </div>
                           )}
                         </div>
                       </td>
 
                       {/* Ações: Baixa com Data/Desconto, Editar e Excluir */}
-                      <td className="p-3.5 text-right">
+                      <td className="p-3.5 text-right align-top">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => handleOpenBaixa(student)}
@@ -723,12 +848,20 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                           {onDeleteEnrollment && (
                             <button
                               onClick={() => {
-                                if (confirm(`Deseja cancelar/excluir a matrícula de ${student.name}?`)) {
-                                  onDeleteEnrollment(student.id);
+                                if (activeCount === 1) {
+                                  if (confirm(`Deseja cancelar/excluir a matrícula de ${student.name}?`)) {
+                                    onDeleteEnrollment(student.id, evaluations[0].enrollmentId);
+                                  }
+                                } else {
+                                  handleOpenEdit(student);
                                 }
                               }}
                               className="p-1.5 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                              title="Cancelar Matrícula"
+                              title={
+                                activeCount > 1
+                                  ? 'Selecionar matrícula para editar ou cancelar'
+                                  : 'Cancelar Matrícula'
+                              }
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -747,10 +880,10 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
         {/* Rodapé explicativo da regra de comissão solicitada */}
         <div className="p-4 bg-teal-50/50 border-t border-zinc-200 flex flex-col sm:flex-row items-center justify-between text-xs text-zinc-600 gap-2">
           <p className="text-[11px] text-teal-900 leading-relaxed">
-            <strong>Regra de Comissionamento:</strong> Em caso de mensalidade paga com desconto concedido, a comissão do professor é calculada com base no <strong>valor integral</strong> contratado da mensalidade (R$), preservando a remuneração combinada com o profissional.
+            <strong>Regra de Comissionamento:</strong> Em caso de mensalidade paga com desconto concedido, a comissão do professor é calculada com base no <strong>valor integral</strong> contratado de cada modalidade (R$), preservando a remuneração combinada com o profissional.
           </p>
           <span className="font-mono text-zinc-700 shrink-0">
-            {filteredStudents.length} mensalidades listadas
+            {filteredSummaries.length} aluno(s) · {filteredSummaries.reduce((acc, s) => acc + s.activeCount, 0)} matrícula(s)
           </span>
         </div>
 
@@ -758,33 +891,34 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
 
       {/* Modal de Baixa com Desconto e Data Efetiva */}
       {baixaModalStudent && (() => {
-        const enr = baixaModalStudent.enrollment;
-        const originalFee = getEnrollmentCommissionBaseFee(enr);
-        const discountedFee = getEnrollmentDiscountedFee(enr);
-        const hasRecDiscount = hasEnrollmentRecurringDiscount(enr);
-        const recPct = getEnrollmentRecurringDiscountPercent(enr);
-        const recDiscountAmount = getEnrollmentRecurringDiscountAmount(enr);
+        const { summary, targetEval, originalFee, discountedFee, isPaid: isCurrentlyPaid } =
+          getBaixaBaseValues(baixaModalStudent, baixaTargetId);
+        const hasRecDiscount = originalFee > discountedFee;
+        const recDiscountAmount = roundCurrency(Math.max(0, originalFee - discountedFee));
         const paidVal = parseFloat(effectivePaidAmount) || 0;
         const punctualDiscountVal = parseFloat(discountAmountInput) || Math.max(0, roundCurrency(discountedFee - paidVal));
         const totalDiscountVal = roundCurrency(Math.max(0, originalFee - paidVal));
-        const instructorShares = getEnrollmentInstructorShares(enr).map((sh) => {
-          const matchedInst = instructors.find(i => i.id === sh.instructorId);
-          const pct = matchedInst?.commissionPercentage ?? 30;
-          const baseFee = Math.round(originalFee * sh.share * 100) / 100;
-          const amount = Math.round(((baseFee * pct) / 100) * 100) / 100;
-          return { ...sh, pct, baseFee, amount };
+
+        const targetEvaluations = targetEval ? [targetEval] : summary.evaluations;
+        const instructorCommissionLines = targetEvaluations.flatMap((ev) => {
+          const enrOrigFee = ev.originalFee;
+          return getEnrollmentInstructorShares(ev.enrollment).map((sh) => {
+            const matchedInst = instructors.find((i) => i.id === sh.instructorId);
+            const pct = matchedInst?.commissionPercentage ?? 30;
+            const baseFee = roundCurrency(enrOrigFee * sh.share);
+            const amount = roundCurrency((baseFee * pct) / 100);
+            return {
+              key: `${ev.enrollmentId}::${sh.instructorId || sh.instructorName}`,
+              modalityName: ev.enrollment.modalityName,
+              instructorName: sh.instructorName,
+              slotCount: sh.slotCount,
+              totalSlots: sh.totalSlots,
+              pct,
+              baseFee,
+              amount,
+            };
+          });
         });
-        const assignedInst = instructors.find(i => i.id === enr?.instructorId);
-        const commPct = assignedInst?.commissionPercentage || 30;
-        const commVal = (originalFee * commPct) / 100;
-        const isCurrentlyPaid = enr
-          ? getEffectiveBillingStatusForPeriod(
-              enr,
-              selectedMonth,
-              selectedYear,
-              baixaModalStudent.createdAt
-            ).status === 'pago'
-          : false;
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
@@ -804,21 +938,60 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
               </div>
 
               <div className="py-4 space-y-4 text-xs">
+
+                {/* Seletor quando aluno possui múltiplas matrículas */}
+                {summary.activeCount > 1 && (
+                  <div className="space-y-1.5">
+                    <label className="font-semibold text-zinc-700 block">
+                      Escopo da Baixa ({summary.activeCount} matrículas ativas):
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyBaixaTarget(baixaModalStudent, 'ALL')}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                          baixaTargetId === 'ALL'
+                            ? 'bg-zinc-900 text-white border-zinc-900'
+                            : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-zinc-100'
+                        }`}
+                      >
+                        Todas somadas (R$ {summary.discountedTotal.toFixed(2)})
+                      </button>
+                      {summary.evaluations.map((ev) => (
+                        <button
+                          key={ev.enrollmentId}
+                          type="button"
+                          onClick={() => applyBaixaTarget(baixaModalStudent, ev.enrollmentId)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            baixaTargetId === ev.enrollmentId
+                              ? 'bg-teal-600 text-white border-teal-600'
+                              : 'bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50'
+                          }`}
+                        >
+                          {ev.enrollment.modalityName} (R$ {ev.discountedFee.toFixed(2)})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 
                 {/* Resumo Contratual */}
                 <div className="p-3 bg-zinc-50 rounded-xl border border-zinc-100 space-y-1.5">
-                  <div className="flex justify-between text-zinc-500">
-                    <span>Modalidade:</span>
-                    <span className="font-medium text-zinc-800">{enr?.modalityName}</span>
-                  </div>
-                  <div className="flex justify-between text-zinc-500 gap-2">
-                    <span>Professor(es):</span>
-                    <span className="font-medium text-zinc-800 text-right">
-                      {formatEnrollmentInstructorsSummary(enr)}
+                  <div className="text-zinc-500">
+                    <span className="block mb-1">
+                      {targetEvaluations.length > 1 ? 'Modalidades incluídas:' : 'Modalidade:'}
                     </span>
+                    <div className="space-y-1">
+                      {targetEvaluations.map((ev) => (
+                        <div key={ev.enrollmentId} className="flex justify-between items-center text-zinc-800 font-medium">
+                          <span>• {ev.enrollment.modalityName}</span>
+                          <span className="font-mono text-[11px]">R$ {ev.discountedFee.toFixed(2)}</span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                  <div className="flex justify-between text-zinc-500">
-                    <span>Valor Original da Modalidade:</span>
+                  <div className="flex justify-between text-zinc-500 pt-1 border-t border-zinc-200/60">
+                    <span>Valor Original {targetEvaluations.length > 1 ? 'Somado' : 'da Modalidade'}:</span>
                     <span className={`font-bold font-mono text-sm ${hasRecDiscount ? 'line-through text-zinc-400' : 'text-zinc-900'}`}>
                       R$ {originalFee.toFixed(2)}
                     </span>
@@ -826,7 +999,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                   {hasRecDiscount && (
                     <>
                       <div className="flex justify-between text-amber-800">
-                        <span>Desconto da Matrícula ({recPct}%):</span>
+                        <span>Descontos Recorrentes:</span>
                         <span className="font-bold font-mono">- R$ {recDiscountAmount.toFixed(2)}</span>
                       </div>
                       <div className="flex justify-between text-teal-900 pt-1 border-t border-zinc-200/60">
@@ -839,7 +1012,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                     <div className="flex justify-between text-zinc-500 pt-1 border-t border-zinc-200/60">
                       <span>Status Atual:</span>
                       <span className="font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded text-[10px]">
-                        Mensalidade Já Quitada (Em Dia)
+                        Quitado neste período
                       </span>
                     </div>
                   )}
@@ -979,33 +1152,25 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                       <span className="font-mono font-bold">- R$ {totalDiscountVal.toFixed(2)}</span>
                     </div>
                   )}
-                  <div className="pt-2 border-t border-teal-200/70 text-[11px] text-teal-900 leading-relaxed">
-                    {instructorShares.length > 1 ? (
-                      <div className="space-y-1">
-                        <div>
-                          <strong>Regra da Comissão (Rateada):</strong> Apurada sobre o <strong>valor integral da modalidade de R$ {originalFee.toFixed(2)}</strong> (sem deduzir descontos) entre os professores vinculados:
-                        </div>
-                        {instructorShares.map((sh) => (
-                          <div key={sh.instructorId || sh.instructorName} className="flex justify-between text-[11px] font-medium">
-                            <span>
-                              • {sh.instructorName} ({sh.slotCount}/{sh.totalSlots} aulas · {sh.pct}% sobre R$ {sh.baseFee.toFixed(2)})
-                            </span>
-                            <strong className="font-mono">R$ {sh.amount.toFixed(2)}</strong>
-                          </div>
-                        ))}
+                  <div className="pt-2 border-t border-teal-200/70 text-[11px] text-teal-900 leading-relaxed space-y-1">
+                    <div>
+                      <strong>Regra da Comissão:</strong> Apurada sobre o <strong>valor integral de R$ {originalFee.toFixed(2)}</strong> (sem deduzir descontos):
+                    </div>
+                    {instructorCommissionLines.map((line) => (
+                      <div key={line.key} className="flex justify-between text-[11px] font-medium gap-2">
+                        <span className="truncate">
+                          • {line.instructorName} ({line.modalityName} · {line.pct}%)
+                        </span>
+                        <strong className="font-mono shrink-0">R$ {line.amount.toFixed(2)}</strong>
                       </div>
-                    ) : (
-                      <>
-                        <strong>Regra da Comissão:</strong> A remuneração do professor ({commPct}%) é apurada sobre o <strong>valor integral da modalidade de R$ {originalFee.toFixed(2)}</strong> (sem considerar o desconto concedido ao aluno) (= <strong>R$ {commVal.toFixed(2)}</strong>).
-                      </>
-                    )}
+                    ))}
                   </div>
                 </div>
 
               </div>
 
               <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-2">
-                {isCurrentlyPaid ? (
+                {isCurrentlyPaid || summary.isPartiallyPaid ? (
                   <button
                     type="button"
                     onClick={handleEstornarBaixa}
@@ -1042,6 +1207,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
 
       {/* Modal de Edição de Matrícula/Mensalidade */}
       {editModalStudent && (() => {
+        const editEnrollments = getStudentEnrollments(editModalStudent);
         const parsedFee = parseFloat(editFee) || 0;
         const parsedPct = editHasDiscount
           ? Math.min(100, Math.max(0, parseFloat(editDiscountPercent.replace(',', '.')) || 0))
@@ -1066,6 +1232,25 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
               </div>
 
               <div className="py-4 space-y-3.5 text-xs">
+                {editEnrollments.length > 1 && (
+                  <div className="space-y-1">
+                    <label className="font-semibold text-zinc-700 block">
+                      Selecionar Matrícula para Editar:
+                    </label>
+                    <select
+                      value={editTargetEnrollmentId}
+                      onChange={(e) => loadEditFieldsForEnrollment(editModalStudent, e.target.value)}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 text-xs font-semibold text-zinc-900"
+                    >
+                      {editEnrollments.map((enr) => (
+                        <option key={enr.id} value={enr.id}>
+                          {enr.modalityName} · R$ {getEnrollmentOriginalFee(enr).toFixed(2)} (Dia {enr.dueDay})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div className="space-y-1">
                   <label className="font-semibold text-zinc-700">Valor Original da Modalidade (R$)</label>
                   <input
@@ -1167,21 +1352,45 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-zinc-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditModalStudent(null)}
-                  className="px-4 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-xl"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveEdit}
-                  className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold rounded-xl shadow-xs"
-                >
-                  Salvar Alterações
-                </button>
+              <div className="pt-3 border-t border-zinc-100 flex items-center justify-between gap-2">
+                {onDeleteEnrollment ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetEnr = editEnrollments.find((e) => e.id === editTargetEnrollmentId);
+                      if (
+                        confirm(
+                          `Deseja excluir apenas a matrícula "${targetEnr?.modalityName || ''}" de ${editModalStudent.name}?`
+                        )
+                      ) {
+                        onDeleteEnrollment(editModalStudent.id, targetEnr?.id);
+                        setEditModalStudent(null);
+                      }
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 border border-rose-200 rounded-xl transition-colors"
+                  >
+                    Excluir Matrícula
+                  </button>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditModalStudent(null)}
+                    className="px-4 py-2 text-xs font-semibold text-zinc-600 hover:bg-zinc-100 rounded-xl"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveEdit}
+                    className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold rounded-xl shadow-xs"
+                  >
+                    Salvar Alterações
+                  </button>
+                </div>
               </div>
             </div>
           </div>

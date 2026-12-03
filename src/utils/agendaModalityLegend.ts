@@ -6,6 +6,9 @@ import {
   Student,
 } from '../types/studio';
 import { BILLING_TYPE_BLOCKS, compareModalityNames } from './modalitySort';
+import { getStudentEnrollments } from './studentEnrollments';
+import { getEnrollmentSlots } from './enrollmentSchedule';
+import { DAY_NAME_TO_NUMBER } from './scheduleSlots';
 
 export type LegendColorKey =
   | 'teal'
@@ -317,6 +320,7 @@ export function resolveSlotLegendInfo(params: {
 }): ResolvedSlotLegendInfo {
   const { slot, session, studentById, modalities, legendIndex } = params;
   const student = studentById.get(slot.studentId);
+  const enrollments = getStudentEnrollments(student);
 
   // 1. Reposição explícita
   if (slot.isReplacement) {
@@ -338,8 +342,30 @@ export function resolveSlotLegendInfo(params: {
     };
   }
 
+  // Descobre exatamente qual matrícula do aluno originou este horário
+  const sessionDayOfWeek = session?.date
+    ? new Date(session.date + 'T12:00:00').getDay()
+    : undefined;
+
+  const matchedEnrollment =
+    (slot.enrollmentId && enrollments.find(e => e.id === slot.enrollmentId)) ||
+    (slot.modalityId && enrollments.find(e => e.modalityId === slot.modalityId)) ||
+    (slot.modalityName && enrollments.find(e => e.modalityName === slot.modalityName)) ||
+    (slot.notes && enrollments.find(e => e.modalityName && slot.notes?.includes(e.modalityName))) ||
+    (session && sessionDayOfWeek !== undefined
+      ? enrollments.find(e =>
+          getEnrollmentSlots(e).some(
+            es =>
+              DAY_NAME_TO_NUMBER[es.day] === sessionDayOfWeek &&
+              es.time === session.time &&
+              (!es.instructorId || !session.instructorId || es.instructorId === session.instructorId)
+          )
+        )
+      : undefined) ||
+    enrollments[0];
+
   // 2. Matrícula por ID da modalidade
-  const enrollmentModId = student?.enrollment?.modalityId;
+  const enrollmentModId = slot.modalityId || matchedEnrollment?.modalityId;
   if (enrollmentModId) {
     const entryById = legendIndex.byModalityId.get(enrollmentModId);
     if (entryById) {
@@ -347,15 +373,20 @@ export function resolveSlotLegendInfo(params: {
       return {
         legendKey: entryById.key,
         baseTitle: entryById.baseTitle,
-        fullModalityName: mod?.name || student?.enrollment?.modalityName || entryById.baseTitle,
+        fullModalityName:
+          mod?.name ||
+          slot.modalityName ||
+          matchedEnrollment?.modalityName ||
+          entryById.baseTitle,
         theme: entryById.theme,
       };
     }
   }
 
-  // 3. Nome da modalidade na matrícula ou notas
+  // 3. Nome da modalidade na matrícula ou sessão
   const rawName =
-    student?.enrollment?.modalityName ||
+    slot.modalityName ||
+    matchedEnrollment?.modalityName ||
     session?.modalityName ||
     'Pilates em Aparelhos';
   const baseFromRaw = extractModalityBaseTitle(rawName);

@@ -49,6 +49,7 @@ import {
   hasEnrollmentRecurringDiscount,
   roundCurrency,
 } from '../../utils/enrollmentPricing';
+import { getActiveStudentEnrollmentsInPeriod } from '../../utils/studentEnrollments';
 
 interface DREViewProps {
   students: Student[];
@@ -81,37 +82,44 @@ export const DREView: React.FC<DREViewProps> = ({
   const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
   const selectableYears = getSelectableYears(currentDate);
 
-  // Filtro de alunos ativos com matrícula na competência selecionada (01 a 28/29/30/31)
-  const activeStudents = students.filter(
-    (s) =>
-      s.status === 'ativo' &&
-      s.enrollment &&
-      isEnrollmentActiveInPeriod(s.enrollment, selectedMonth, selectedYear, s.createdAt)
-  );
+  // Filtro de matrículas ativas na competência selecionada (suporta múltiplas modalidades por aluno)
+  const activeEnrollmentEntries = students
+    .filter((s) => s.status === 'ativo')
+    .flatMap((s) =>
+      getActiveStudentEnrollmentsInPeriod(s, selectedMonth, selectedYear).map((enr, idx) => ({
+        student: s,
+        enrollment: enr,
+        enrollmentId: enr.id || `${s.id}__enr_${idx}`,
+        billing: getEffectiveBillingStatusForPeriod(enr, selectedMonth, selectedYear, s.createdAt),
+      }))
+    );
+
+  const uniqueActiveStudentCount = new Set(activeEnrollmentEntries.map((e) => e.student.id)).size;
 
   // 1. Faturamento Integral (Valor Original das Modalidades — Base de Comissão)
-  const totalFaturamentoIntegral = activeStudents.reduce(
-    (acc, s) => acc + getEnrollmentOriginalFee(s.enrollment), 0
+  const totalFaturamentoIntegral = roundCurrency(
+    activeEnrollmentEntries.reduce(
+      (acc, entry) => acc + getEnrollmentOriginalFee(entry.enrollment),
+      0
+    )
   );
 
   // 2. Faturamento Recebido na competência - CONSIDERANDO DESCONTOS RECORRENTES E PONTUAIS
-  const studentPeriodPairs = activeStudents.map((s) => ({
-    student: s,
-    billing: getEffectiveBillingStatusForPeriod(s.enrollment!, selectedMonth, selectedYear, s.createdAt),
-  }));
-
-  const alunosRecebidosPairs = studentPeriodPairs.filter((p) => p.billing.status === 'pago');
-  const alunosRecebidos = alunosRecebidosPairs.map((p) => p.student);
-  const totalRecebidos = alunosRecebidosPairs.reduce(
-    (acc, p) => acc + (p.billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(p.student.enrollment)),
-    0
+  const alunosRecebidosPairs = activeEnrollmentEntries.filter((p) => p.billing.status === 'pago');
+  const totalRecebidos = roundCurrency(
+    alunosRecebidosPairs.reduce(
+      (acc, p) => acc + (p.billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(p.enrollment)),
+      0
+    )
   );
 
   // 3. Ainda Pendentes (A Vencer + Vencidos na competência, já considerando desconto recorrente)
-  const alunosPendentesPairs = studentPeriodPairs.filter((p) => p.billing.status !== 'pago');
-  const alunosPendentes = alunosPendentesPairs.map((p) => p.student);
-  const totalPendentes = alunosPendentes.reduce(
-    (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
+  const alunosPendentesPairs = activeEnrollmentEntries.filter((p) => p.billing.status !== 'pago');
+  const totalPendentes = roundCurrency(
+    alunosPendentesPairs.reduce(
+      (acc, p) => acc + getEnrollmentDiscountedFee(p.enrollment),
+      0
+    )
   );
 
   // 4. Faturamento Previsto Líquido de Descontos (Recebidos Efetivos + Pendentes a Receber)
@@ -337,7 +345,7 @@ export const DREView: React.FC<DREViewProps> = ({
                 R$ {totalFaturamentoPrevisto.toFixed(2)}
               </div>
               <p className="text-[10px] text-teal-700 font-medium mt-1">
-                {activeStudents.length} mensalidades
+                {activeEnrollmentEntries.length} matrículas ({uniqueActiveStudentCount} alunos)
                 {totalDescontosConcedidos > 0 ? ` · Orig: R$ ${totalFaturamentoIntegral.toFixed(2)}` : ''}
               </p>
             </div>
@@ -367,7 +375,7 @@ export const DREView: React.FC<DREViewProps> = ({
                 R$ {totalRecebidos.toFixed(2)}
               </div>
               <p className="text-[10px] text-emerald-700 font-medium mt-1">
-                {alunosRecebidos.length} quitados {totalDescontosConcedidos > 0 ? `· Desc: -R$ ${totalDescontosConcedidos.toFixed(2)}` : ''}
+                {alunosRecebidosPairs.length} quitados {totalDescontosConcedidos > 0 ? `· Desc: -R$ ${totalDescontosConcedidos.toFixed(2)}` : ''}
               </p>
             </div>
             <div className="mt-3 pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px] text-emerald-700 font-semibold">
@@ -396,7 +404,7 @@ export const DREView: React.FC<DREViewProps> = ({
                 R$ {totalPendentes.toFixed(2)}
               </div>
               <p className="text-[10px] text-rose-600 font-medium mt-1">
-                {alunosPendentes.length} em atraso
+                {alunosPendentesPairs.length} em aberto
               </p>
             </div>
             <div className="mt-3 pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px] text-rose-700 font-semibold">
@@ -622,17 +630,17 @@ export const DREView: React.FC<DREViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    alunosRecebidosPairs.map(({ student: st, billing }) => {
-                      const fee = getEnrollmentOriginalFee(st.enrollment);
-                      const paid = billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(st.enrollment);
+                    alunosRecebidosPairs.map(({ student: st, enrollment, enrollmentId, billing }) => {
+                      const fee = getEnrollmentOriginalFee(enrollment);
+                      const paid = billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(enrollment);
                       const discount = roundCurrency(Math.max(0, fee - paid));
-                      const recPct = getEnrollmentRecurringDiscountPercent(st.enrollment);
+                      const recPct = getEnrollmentRecurringDiscountPercent(enrollment);
 
                       return (
-                        <tr key={st.id} className="hover:bg-zinc-50/50">
+                        <tr key={`${st.id}::${enrollmentId}`} className="hover:bg-zinc-50/50">
                           <td className="p-2.5 font-bold text-zinc-900">{st.name}</td>
-                          <td className="p-2.5 text-zinc-600">{st.enrollment?.modalityName}</td>
-                          <td className="p-2.5 font-medium">{formatEnrollmentInstructorsSummary(st.enrollment)}</td>
+                          <td className="p-2.5 text-zinc-600">{enrollment.modalityName}</td>
+                          <td className="p-2.5 font-medium">{formatEnrollmentInstructorsSummary(enrollment)}</td>
                           <td className="p-2.5 font-mono text-zinc-700">R$ {fee.toFixed(2)}</td>
                           <td className="p-2.5 font-mono">
                             {discount > 0 ? (
@@ -680,21 +688,21 @@ export const DREView: React.FC<DREViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100">
-                  {(activeDrillDown === 'pendentes' ? alunosPendentesPairs : studentPeriodPairs).map(({ student: st, billing }) => {
-                    const originalFee = getEnrollmentOriginalFee(st.enrollment);
+                  {(activeDrillDown === 'pendentes' ? alunosPendentesPairs : activeEnrollmentEntries).map(({ student: st, enrollment, enrollmentId, billing }) => {
+                    const originalFee = getEnrollmentOriginalFee(enrollment);
                     const isPaidRow = billing.status === 'pago';
                     const displayFee = isPaidRow
-                      ? (billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(st.enrollment))
-                      : getEnrollmentDiscountedFee(st.enrollment);
-                    const hasRecDiscount = hasEnrollmentRecurringDiscount(st.enrollment);
-                    const recPct = getEnrollmentRecurringDiscountPercent(st.enrollment);
+                      ? (billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(enrollment))
+                      : getEnrollmentDiscountedFee(enrollment);
+                    const hasRecDiscount = hasEnrollmentRecurringDiscount(enrollment);
+                    const recPct = getEnrollmentRecurringDiscountPercent(enrollment);
 
                     return (
-                      <tr key={st.id} className="hover:bg-zinc-50/50">
+                      <tr key={`${st.id}::${enrollmentId}`} className="hover:bg-zinc-50/50">
                         <td className="p-2.5 font-bold text-zinc-900">{st.name}</td>
-                        <td className="p-2.5 text-zinc-600">{st.enrollment?.modalityName}</td>
-                        <td className="p-2.5">{formatEnrollmentInstructorsSummary(st.enrollment)}</td>
-                        <td className="p-2.5 font-mono">Dia {st.enrollment?.dueDay}</td>
+                        <td className="p-2.5 text-zinc-600">{enrollment.modalityName}</td>
+                        <td className="p-2.5">{formatEnrollmentInstructorsSummary(enrollment)}</td>
+                        <td className="p-2.5 font-mono">Dia {enrollment.dueDay}</td>
                         <td className="p-2.5">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
                             billing?.status === 'vencido'

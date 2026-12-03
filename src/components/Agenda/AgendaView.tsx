@@ -42,6 +42,7 @@ import {
   getAllEnabledSlotsForWeek
 } from '../../utils/scheduleSlots';
 import { getEnrollmentSlots } from '../../utils/enrollmentSchedule';
+import { getStudentEnrollments } from '../../utils/studentEnrollments';
 import {
   getProjectedSessionFor,
   getProjectedSessionsForDate,
@@ -233,11 +234,13 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       .filter(s => weekDateSet.has(s.date) && s.students.length > 0 && (effectiveInstructorFilter === 'all' || s.instructorId === effectiveInstructorFilter))
       .map(s => s.time);
     const enrolledTimes = scopedStudents
-      .filter(st => st.status === 'ativo' && st.enrollment)
+      .filter(st => st.status === 'ativo')
       .flatMap(st =>
-        getEnrollmentSlots(st.enrollment)
-          .filter(sl => effectiveInstructorFilter === 'all' || sl.instructorId === effectiveInstructorFilter)
-          .map(sl => sl.time)
+        getStudentEnrollments(st).flatMap(enr =>
+          getEnrollmentSlots(enr)
+            .filter(sl => effectiveInstructorFilter === 'all' || sl.instructorId === effectiveInstructorFilter)
+            .map(sl => sl.time)
+        )
       );
     return Array.from(new Set([...configured, ...sessionTimes, ...enrolledTimes])).sort();
   })();

@@ -15,6 +15,7 @@ import {
   ClassStudentSlot, 
   Instructor 
 } from '../../types/studio';
+import { formatStudentModalitiesSummary, getStudentEnrollments } from '../../utils/studentEnrollments';
 
 interface AddStudentToSlotModalProps {
   session: AgendaClassSession;
@@ -33,6 +34,7 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+  const [selectedEnrollmentId, setSelectedEnrollmentId] = useState<string>('');
   const [isReplacement, setIsReplacement] = useState(false);
   const [originalInstructorId, setOriginalInstructorId] = useState<string>(session.instructorId);
   const [notes, setNotes] = useState('');
@@ -40,12 +42,29 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
   const activeStudents = students.filter(s => s.status === 'ativo');
   const filteredStudents = activeStudents.filter(s => 
     s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.phone.includes(searchTerm)
+    s.phone.includes(searchTerm) ||
+    formatStudentModalitiesSummary(s).toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const selectedStudent = activeStudents.find(s => s.id === selectedStudentId);
+  const selectedStudentEnrollments = getStudentEnrollments(selectedStudent);
+  const activeEnrollment =
+    selectedStudentEnrollments.find(e => e.id === selectedEnrollmentId) ||
+    selectedStudentEnrollments[0];
   const isDifferentInstructor = isReplacement && originalInstructorId !== session.instructorId;
   const originalInstructor = instructors.find(i => i.id === originalInstructorId);
+
+  const handleSelectStudent = (student: Student) => {
+    setSelectedStudentId(student.id);
+    const enrs = getStudentEnrollments(student);
+    const firstEnr = enrs[0];
+    setSelectedEnrollmentId(firstEnr?.id || '');
+    if (firstEnr?.instructorId) {
+      setOriginalInstructorId(firstEnr.instructorId);
+    } else {
+      setOriginalInstructorId(session.instructorId);
+    }
+  };
 
   const handleConfirm = () => {
     if (!selectedStudent) return;
@@ -61,12 +80,21 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
       studentName: selectedStudent.name,
       studentPhone: selectedStudent.phone,
       studentPhoto: selectedStudent.photoUrl,
+      enrollmentId: activeEnrollment?.id,
+      modalityId: activeEnrollment?.modalityId,
+      modalityName: activeEnrollment?.modalityName,
       attendanceStatus: 'agendado',
       isReplacement,
       originalInstructorId: isReplacement ? originalInstructorId : undefined,
       originalInstructorName: isReplacement ? originalInstructor?.name : undefined,
       additionalCommissionPaid: isDifferentInstructor ? 35.00 : 0,
-      notes: notes || (isReplacement ? 'Aula avulsa de reposição.' : 'Agendamento confirmado.')
+      notes:
+        notes ||
+        (isReplacement
+          ? `Aula avulsa de reposição${activeEnrollment ? ` (${activeEnrollment.modalityName})` : ''}.`
+          : activeEnrollment
+          ? `Matrícula: ${activeEnrollment.modalityName}`
+          : 'Agendamento confirmado.')
     };
 
     onAddStudentToSlot(session.id, newSlot);
@@ -144,7 +172,7 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
                     key={student.id}
                     type="button"
                     disabled={isAlreadyInSession}
-                    onClick={() => setSelectedStudentId(student.id)}
+                    onClick={() => handleSelectStudent(student)}
                     className={`w-full p-2.5 text-left flex items-center justify-between transition-colors ${
                       isAlreadyInSession
                         ? 'bg-zinc-50 opacity-40 cursor-not-allowed'
@@ -156,7 +184,7 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
                     <div>
                       <span className="font-semibold block">{student.name}</span>
                       <span className="text-[10px] text-zinc-500 font-mono">
-                        {student.phone} · {student.enrollment?.modalityName || 'Sem matrícula'}
+                        {student.phone} · {formatStudentModalitiesSummary(student)}
                       </span>
                     </div>
 
@@ -170,6 +198,31 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
               })
             )}
           </div>
+
+          {selectedStudentEnrollments.length > 1 && (
+            <div className="pt-1">
+              <label className="text-[11px] text-zinc-700 font-semibold block mb-1">
+                Modalidade do aluno nesta aula ({selectedStudentEnrollments.length} matrículas)
+              </label>
+              <select
+                value={activeEnrollment?.id || ''}
+                onChange={(e) => {
+                  setSelectedEnrollmentId(e.target.value);
+                  const chosen = selectedStudentEnrollments.find(enr => enr.id === e.target.value);
+                  if (chosen?.instructorId) {
+                    setOriginalInstructorId(chosen.instructorId);
+                  }
+                }}
+                className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 text-xs font-medium"
+              >
+                {selectedStudentEnrollments.map(enr => (
+                  <option key={enr.id} value={enr.id}>
+                    {enr.modalityName} · Prof. {enr.instructorName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Tipo de Inclusão: Regular vs Reposição */}

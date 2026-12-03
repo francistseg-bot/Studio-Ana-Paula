@@ -45,6 +45,10 @@ import {
   getEnrollmentRecurringDiscountPercent,
   hasEnrollmentRecurringDiscount,
 } from '../utils/enrollmentPricing';
+import {
+  getStudentEffectiveBillingStatus,
+  getStudentEnrollments,
+} from '../utils/studentEnrollments';
 
 interface DashboardOverviewProps {
   students: Student[];
@@ -120,25 +124,43 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
   const activeStudents = visibleStudents.filter(s => s.status === 'ativo');
   const inactiveStudents = visibleStudents.filter(s => s.status === 'inativo');
-
-  const upToDateStudents = visibleStudents.filter(
-    s => s.status === 'ativo' && s.enrollment && getEffectiveBillingStatus(s.enrollment, s.createdAt).status === 'pago'
+  const activeEnrollmentsCount = activeStudents.reduce(
+    (acc, s) => acc + getStudentEnrollments(s).length,
+    0
   );
 
-  const overdueStudents = visibleStudents.filter(
-    s => s.status === 'ativo' && s.enrollment && getEffectiveBillingStatus(s.enrollment, s.createdAt).status === 'vencido'
+  const activeBillingSummaries = activeStudents.map(s => ({
+    student: s,
+    summary: getStudentEffectiveBillingStatus(s, today),
+  }));
+
+  const upToDateStudents = activeBillingSummaries.filter(
+    ({ summary }) => summary.totalCount > 0 && summary.status === 'pago'
   );
 
-  const totalOverdueAmount = overdueStudents.reduce(
-    (acc, s) => acc + getEnrollmentDiscountedFee(s.enrollment), 0
+  const overdueStudents = activeBillingSummaries.filter(
+    ({ summary }) => summary.totalCount > 0 && summary.status === 'vencido'
   );
 
-  const totalUpToDateAmount = upToDateStudents.reduce((acc, s) => {
-    const billing = getEffectiveBillingStatus(s.enrollment!, s.createdAt);
-    return acc + (billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(s.enrollment));
-  }, 0);
+  const totalOverdueAmount = activeBillingSummaries.reduce(
+    (acc, { summary }) =>
+      acc +
+      summary.evaluations
+        .filter(e => e.billing.status === 'vencido')
+        .reduce((sub, e) => sub + e.discountedFee, 0),
+    0
+  );
 
-  const visibleKpiCount = 3 + (canFinanceiro ? 2 : 0) + (ownCommissionCalc ? 1 : 0);
+  const totalUpToDateAmount = activeBillingSummaries.reduce(
+    (acc, { summary }) =>
+      acc +
+      summary.evaluations
+        .filter(e => e.billing.status === 'pago')
+        .reduce((sub, e) => sub + (e.billing.effectivePaidAmount ?? e.discountedFee), 0),
+    0
+  );
+
+  const visibleKpiCount = 4 + (canFinanceiro ? 2 : 0) + (ownCommissionCalc ? 1 : 0);
 
   const [birthdayModalOpen, setBirthdayModalOpen] = useState(false);
 
@@ -208,7 +230,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
         <div
           className={`grid grid-cols-1 sm:grid-cols-2 ${
-            visibleKpiCount === 5
+            visibleKpiCount >= 6
+              ? 'lg:grid-cols-3 xl:grid-cols-6'
+              : visibleKpiCount === 5
               ? 'lg:grid-cols-5'
               : visibleKpiCount === 4
               ? 'lg:grid-cols-4'
@@ -216,7 +240,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           } gap-3.5`}
         >
           
-          {/* Balão 1: Alunos Ativos */}
+          {/* Balão 1: Alunos Ativos (Pessoas únicas) */}
           <button
             type="button"
             disabled={!canAlunos}
@@ -236,12 +260,44 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 {activeStudents.length}
               </div>
               <p className="text-[11px] text-teal-700 font-medium mt-1">
-                Matrículas em andamento
+                {activeStudents.length === 1 ? 'Aluno único ativo' : 'Alunos únicos ativos'}
               </p>
             </div>
 
             <div className="mt-4 pt-3 border-t border-zinc-100 flex items-center justify-between text-[11px] text-zinc-500 group-hover:text-teal-700 font-medium">
               <span>Ver lista completa</span>
+              <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
+            </div>
+          </button>
+
+          {/* Balão 1B: Matrículas Ativas (Total de modalidades contratadas) */}
+          <button
+            type="button"
+            disabled={!canAlunos}
+            onClick={() => canAlunos && onNavigate('cadastros-alunos', { status: 'ativo' })}
+            className={`group relative bg-white p-4 rounded-2xl border border-zinc-200 shadow-2xs transition-all text-left flex flex-col justify-between ${
+              canAlunos ? 'hover:bg-indigo-50/40 hover:border-indigo-500 cursor-pointer' : 'cursor-default'
+            }`}
+          >
+            <div>
+              <div className="flex items-center justify-between text-xs text-zinc-500 mb-2">
+                <span className="font-semibold text-zinc-700">Matrículas Ativas</span>
+                <div className="w-7 h-7 rounded-lg bg-indigo-100/80 text-indigo-800 flex items-center justify-center group-hover:scale-110 transition-transform">
+                  <Layers className="w-4 h-4" />
+                </div>
+              </div>
+              <div className="text-3xl font-extrabold font-mono text-indigo-900 tabular-nums">
+                {activeEnrollmentsCount}
+              </div>
+              <p className="text-[11px] text-indigo-700 font-medium mt-1">
+                {activeEnrollmentsCount > activeStudents.length
+                  ? `${activeEnrollmentsCount - activeStudents.length} modalidade(s) adicional(is)`
+                  : 'Modalidades em andamento'}
+              </p>
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-zinc-100 flex items-center justify-between text-[11px] text-zinc-500 group-hover:text-indigo-700 font-medium">
+              <span>Ver matrículas</span>
               <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
             </div>
           </button>
@@ -435,11 +491,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </div>
             )}
             {visibleStudents.slice(0, 5).map((student) => {
-              const billing = student.enrollment
-                ? getEffectiveBillingStatus(student.enrollment, student.createdAt)
-                : null;
-              const isOverdue = billing?.status === 'vencido';
-              const isUpcoming = billing?.status === 'a_vencer';
+              const cycleSummary = getStudentEffectiveBillingStatus(student, today);
+              const enrollments = cycleSummary.enrollments;
+              const isOverdue = cycleSummary.status === 'vencido';
+              const isUpcoming = cycleSummary.status === 'a_vencer';
 
               return (
                 <div
@@ -447,7 +502,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   className="p-3.5 rounded-xl border border-zinc-200/80 hover:border-zinc-300 hover:bg-zinc-50/60 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
                 >
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <button
                         onClick={() => onSelectStudentDetail(student)}
                         className="font-bold text-zinc-900 hover:text-teal-700 hover:underline text-left text-sm"
@@ -459,6 +514,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       }`}>
                         {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
                       </span>
+                      {enrollments.length > 1 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                          {enrollments.length} matrículas
+                        </span>
+                      )}
                     </div>
 
                     <div className="text-[11px] text-zinc-500 flex flex-wrap items-center gap-2">
@@ -467,15 +527,20 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                       <span>Tel: {student.phone}</span>
                     </div>
 
-                    {student.enrollment && (
-                      <div className="text-[11px] text-zinc-700 font-medium">
-                        <strong>Modalidade:</strong> {student.enrollment.modalityName} ({formatEnrollmentScheduleSummary(student.enrollment)}) · Prof. {formatEnrollmentInstructorsSummary(student.enrollment)}
+                    {enrollments.length > 0 && (
+                      <div className="space-y-0.5">
+                        {enrollments.map((enr, idx) => (
+                          <div key={enr.id || idx} className="text-[11px] text-zinc-700 font-medium">
+                            <strong>{enrollments.length > 1 ? `Matrícula ${idx + 1}:` : 'Modalidade:'}</strong>{' '}
+                            {enr.modalityName} ({formatEnrollmentScheduleSummary(enr)}) · Prof. {formatEnrollmentInstructorsSummary(enr)}
+                          </div>
+                        ))}
                       </div>
                     )}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                    {student.enrollment && canFinanceiro ? (
+                    {enrollments.length > 0 && canFinanceiro ? (
                       <span className={`text-[11px] font-mono font-semibold px-2.5 py-1 rounded-lg ${
                         isOverdue
                           ? 'bg-rose-100 text-rose-800'
@@ -483,14 +548,23 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                           ? 'bg-amber-100 text-amber-800'
                           : 'bg-emerald-100 text-emerald-800'
                       }`}>
-                        {isOverdue ? 'Vencido' : isUpcoming ? `A Vencer (Dia ${student.enrollment.dueDay})` : 'Pago'} · R$ {getEnrollmentDiscountedFee(student.enrollment).toFixed(2)}
-                        {hasEnrollmentRecurringDiscount(student.enrollment) && (
+                        {isOverdue
+                          ? 'Vencido'
+                          : isUpcoming
+                          ? cycleSummary.isPartiallyPaid
+                            ? `Parcial (${cycleSummary.paidCount}/${cycleSummary.totalCount})`
+                            : enrollments.length === 1
+                            ? `A Vencer (Dia ${enrollments[0].dueDay})`
+                            : 'A Vencer'
+                          : 'Pago'}{' '}
+                        · R$ {cycleSummary.discountedTotal.toFixed(2)}
+                        {cycleSummary.originalTotal > cycleSummary.discountedTotal && (
                           <span className="ml-1 text-[10px] opacity-80">
-                            (Orig. R$ {getEnrollmentOriginalFee(student.enrollment).toFixed(2)} · -{getEnrollmentRecurringDiscountPercent(student.enrollment)}%)
+                            (Orig. R$ {cycleSummary.originalTotal.toFixed(2)})
                           </span>
                         )}
                       </span>
-                    ) : !student.enrollment ? (
+                    ) : enrollments.length === 0 ? (
                       <span className="text-[11px] text-zinc-400 italic">
                         Sem matrícula ativa
                       </span>
