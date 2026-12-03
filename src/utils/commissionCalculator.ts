@@ -52,6 +52,23 @@ export function getCommissionPeriodKey(year: number, month: number, instructorId
   return `${year}-${month}__${instructorId}`;
 }
 
+export function compareCommissionItemsAlphabetically(
+  a: { studentName: string; modalityName?: string; date?: string },
+  b: { studentName: string; modalityName?: string; date?: string }
+): number {
+  const byName = (a.studentName || '').localeCompare(b.studentName || '', 'pt-BR', {
+    sensitivity: 'base',
+  });
+  if (byName !== 0) return byName;
+
+  const byMod = (a.modalityName || '').localeCompare(b.modalityName || '', 'pt-BR', {
+    sensitivity: 'base',
+  });
+  if (byMod !== 0) return byMod;
+
+  return (a.date || '').localeCompare(b.date || '');
+}
+
 export function isSessionInPeriod(dateStr: string | undefined, month: number, year: number): boolean {
   if (!dateStr) return true;
   const bounds = getMonthCalendarBounds(month, year);
@@ -112,7 +129,10 @@ export function calculateInstructorCommission(params: {
   ) / 100;
 
   if (existingClosing) {
-    const rows: CalculatedCommissionRow[] = existingClosing.attendedStudents.map((item, idx) => ({
+    const sortedAttendedStudents = [...existingClosing.attendedStudents].sort(
+      compareCommissionItemsAlphabetically
+    );
+    const rows: CalculatedCommissionRow[] = sortedAttendedStudents.map((item, idx) => ({
       itemKey: `closed__${idx}__${item.studentId}`,
       studentId: item.studentId,
       studentName: item.studentName,
@@ -133,7 +153,7 @@ export function calculateInstructorCommission(params: {
       closingRecord: existingClosing,
       commissionPercentage: existingClosing.commissionPercentage,
       rows,
-      attendedStudents: existingClosing.attendedStudents,
+      attendedStudents: sortedAttendedStudents,
       revenueGenerated,
       defaultTotal: existingClosing.totalFinalCommission,
       totalMonthlyCommission: existingClosing.totalMonthlyCommission,
@@ -363,13 +383,17 @@ export function calculateInstructorCommission(params: {
     }
   });
 
-  const suggestedSharedStudents = students.filter(
-    s =>
-      s.status === 'ativo' &&
-      agendaStudentIds.has(s.id) &&
-      getStudentEnrollments(s).every(enr => getInstructorShareForEnrollment(enr, instructor).share === 0) &&
-      !includedStudentIds.has(s.id)
-  );
+  const suggestedSharedStudents = students
+    .filter(
+      s =>
+        s.status === 'ativo' &&
+        agendaStudentIds.has(s.id) &&
+        getStudentEnrollments(s).every(enr => getInstructorShareForEnrollment(enr, instructor).share === 0) &&
+        !includedStudentIds.has(s.id)
+    )
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+
+  rows.sort(compareCommissionItemsAlphabetically);
 
   const attendedStudents: AttendedStudentCommissionItem[] = rows.map(row => {
     const item: AttendedStudentCommissionItem = {

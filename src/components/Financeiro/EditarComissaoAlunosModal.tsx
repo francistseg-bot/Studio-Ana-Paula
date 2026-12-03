@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Edit3,
   Sparkles,
+  Search,
 } from 'lucide-react';
 import {
   AgendaClassSession,
@@ -68,6 +69,7 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
   const [selectedAddStudentId, setSelectedAddStudentId] = useState<string>('');
   const [addAmount, setAddAmount] = useState<string>('');
   const [addNotes, setAddNotes] = useState<string>('');
+  const [studentSearch, setStudentSearch] = useState<string>('');
 
   // Sincroniza o rascunho se abrir para outro instrutor/mês
   useEffect(() => {
@@ -75,6 +77,7 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
     setSelectedAddStudentId('');
     setAddAmount('');
     setAddNotes('');
+    setStudentSearch('');
   }, [periodKey, commissionOverrides, isOpen]);
 
   const draftMap = useMemo<CommissionOverridesMap>(
@@ -109,6 +112,20 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
       .filter(s => s.status === 'ativo' && !existingIds.has(s.id))
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }, [students, calc.rows]);
+
+  const filteredRows = useMemo(() => {
+    const term = studentSearch.trim().toLowerCase();
+    if (!term) return calc.rows;
+    return calc.rows.filter(row => {
+      const noteText = draftOverrides[row.itemKey]?.notes ?? row.notes ?? '';
+      return (
+        row.studentName.toLowerCase().includes(term) ||
+        row.modalityName.toLowerCase().includes(term) ||
+        row.details.toLowerCase().includes(term) ||
+        noteText.toLowerCase().includes(term)
+      );
+    });
+  }, [calc.rows, studentSearch, draftOverrides]);
 
   if (!isOpen) return null;
 
@@ -326,30 +343,75 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
         <div className="flex-1 overflow-y-auto space-y-4 pr-1">
           {/* Tabela / Lista de Alunos Atendidos */}
           <div className="border border-zinc-200 rounded-2xl overflow-hidden bg-white">
-            <div className="px-4 py-2.5 bg-zinc-100/80 border-b border-zinc-200 flex items-center justify-between">
-              <span className="font-bold text-zinc-800 flex items-center gap-1.5">
-                <Edit3 className="w-3.5 h-3.5 text-purple-700" />
-                <span>Relação de Alunos Atendidos no Período</span>
-              </span>
-              {!calc.isClosed && Object.keys(draftOverrides).length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleResetAll}
-                  className="text-[11px] font-semibold text-zinc-600 hover:text-rose-700 inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>Restaurar tudo ao padrão</span>
-                </button>
-              )}
+            <div className="px-4 py-2.5 bg-zinc-100/80 border-b border-zinc-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-bold text-zinc-800 flex items-center gap-1.5">
+                  <Edit3 className="w-3.5 h-3.5 text-purple-700" />
+                  <span>Relação de Alunos Atendidos (Ordem Alfabética)</span>
+                </span>
+                {studentSearch.trim() && (
+                  <span className="text-[11px] font-semibold text-purple-800 bg-purple-100 px-2 py-0.5 rounded-full">
+                    {filteredRows.length} de {calc.rows.length}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {calc.rows.length > 0 && (
+                  <div className="relative flex-1 sm:flex-initial">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={studentSearch}
+                      onChange={e => setStudentSearch(e.target.value)}
+                      placeholder="Buscar aluno..."
+                      aria-label="Buscar aluno na edição de comissão"
+                      className="w-full sm:w-52 pl-8 pr-7 py-1.5 bg-white border border-zinc-300 rounded-lg text-xs text-zinc-800 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                    />
+                    {studentSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentSearch('')}
+                        aria-label="Limpar busca de aluno"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {!calc.isClosed && Object.keys(draftOverrides).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleResetAll}
+                    className="text-[11px] font-semibold text-zinc-600 hover:text-rose-700 inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Restaurar tudo ao padrão</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             {calc.rows.length === 0 ? (
               <div className="p-6 text-center text-zinc-400 italic">
                 Nenhum aluno vinculado ou atendimento registrado para este professor no período. Utilize a seção abaixo para incluir um aluno atendido manualmente.
               </div>
+            ) : filteredRows.length === 0 ? (
+              <div className="p-6 text-center text-zinc-500 space-y-2">
+                <p className="italic">Nenhum aluno encontrado para "{studentSearch}".</p>
+                <button
+                  type="button"
+                  onClick={() => setStudentSearch('')}
+                  className="text-xs font-semibold text-purple-700 hover:underline"
+                >
+                  Limpar busca
+                </button>
+              </div>
             ) : (
               <div className="divide-y divide-zinc-100">
-                {calc.rows.map(row => (
+                {filteredRows.map(row => (
                   <div
                     key={row.itemKey}
                     className={`p-3.5 transition-colors ${

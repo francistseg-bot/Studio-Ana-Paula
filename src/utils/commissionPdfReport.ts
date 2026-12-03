@@ -6,7 +6,10 @@ import {
   Instructor,
   MonthlyCommissionClosing,
 } from '../types/studio';
-import { InstructorCommissionCalculation } from './commissionCalculator';
+import {
+  compareCommissionItemsAlphabetically,
+  InstructorCommissionCalculation,
+} from './commissionCalculator';
 import { getMonthCalendarBounds } from './financialPeriod';
 
 export interface IndividualCommissionPdfPayload {
@@ -309,10 +312,14 @@ function renderSingleInstructorReportSection(
     cursorY + 4.5
   );
 
-  // 5. Tabela com autoTable
+  // 5. Tabela com autoTable (sempre em ordem alfabética por aluno)
+  const sortedAttendedStudents = [...payload.attendedStudents].sort(
+    compareCommissionItemsAlphabetically
+  );
+
   const tableRows =
-    payload.attendedStudents.length > 0
-      ? payload.attendedStudents.map((item, idx) => [
+    sortedAttendedStudents.length > 0
+      ? sortedAttendedStudents.map((item, idx) => [
           String(idx + 1),
           item.studentName,
           formatTypeLabel(item.type),

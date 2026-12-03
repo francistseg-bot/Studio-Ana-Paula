@@ -14,7 +14,9 @@ import {
   ArrowRight,
   ShieldCheck,
   FileText,
-  FileDown
+  FileDown,
+  Search,
+  Edit3
 } from 'lucide-react';
 import { 
   Instructor, 
@@ -51,6 +53,7 @@ interface FecharComissaoModalProps {
   initialMonth?: number;
   initialYear?: number;
   companyData?: Partial<CompanyData>;
+  onOpenEditStudents?: (instructorId: string) => void;
 }
 
 export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
@@ -68,6 +71,7 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
   initialMonth,
   initialYear,
   companyData,
+  onOpenEditStudents,
 }) => {
   const currentDate = new Date();
   const [selectedMonth, setSelectedMonth] = useState<number>(initialMonth || currentDate.getMonth() + 1);
@@ -76,6 +80,7 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
     preselectedInstructorId || instructors[0]?.id || ''
   );
   const [activeView, setActiveView] = useState<'painel' | 'relatorio'>('painel');
+  const [studentSearch, setStudentSearch] = useState<string>('');
 
   const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
   const selectableYears = getSelectableYears(currentDate);
@@ -125,6 +130,18 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
     selectedMonth,
     selectedYear,
   ]);
+
+  const filteredAttendedStudents = useMemo(() => {
+    const term = studentSearch.trim().toLowerCase();
+    if (!term) return calculationData.attendedStudents;
+    return calculationData.attendedStudents.filter(
+      item =>
+        item.studentName.toLowerCase().includes(term) ||
+        item.modalityName.toLowerCase().includes(term) ||
+        item.details.toLowerCase().includes(term) ||
+        (item.date && item.date.toLowerCase().includes(term))
+    );
+  }, [calculationData.attendedStudents, studentSearch]);
 
   if (!isOpen || !currentInstructor) return null;
 
@@ -260,7 +277,10 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
               </label>
               <select
                 value={selectedInstructorId}
-                onChange={(e) => setSelectedInstructorId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedInstructorId(e.target.value);
+                  setStudentSearch('');
+                }}
                 className="bg-white border border-zinc-300 rounded-xl px-3 py-1.5 text-xs font-bold text-zinc-800 focus:outline-none focus:ring-1 focus:ring-teal-600"
               >
                 {instructors.map(inst => (
@@ -400,13 +420,53 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
 
               {/* Tabela de Alunos Atendidos com apenas valores de comissão */}
               <div className="bg-white rounded-2xl border border-zinc-200 overflow-hidden shadow-2xs">
-                <div className="p-3.5 bg-zinc-100/70 border-b border-zinc-200 flex items-center justify-between">
-                  <span className="font-bold text-zinc-800">
-                    Relação de Alunos Atendidos ({calculationData.attendedStudents.length})
-                  </span>
-                  <span className="text-[11px] text-zinc-500">
-                    Apenas comissões a repassar ao profissional
-                  </span>
+                <div className="p-3.5 bg-zinc-100/70 border-b border-zinc-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <span className="font-bold text-zinc-800 block">
+                      Relação de Alunos Atendidos ({calculationData.attendedStudents.length}) · Ordem Alfabética
+                    </span>
+                    <span className="text-[11px] text-zinc-500">
+                      {studentSearch.trim()
+                        ? `Exibindo ${filteredAttendedStudents.length} de ${calculationData.attendedStudents.length} atendimento(s)`
+                        : 'Apenas comissões a repassar ao profissional'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={studentSearch}
+                        onChange={(e) => setStudentSearch(e.target.value)}
+                        placeholder="Buscar aluno..."
+                        aria-label="Buscar aluno no fechamento de comissão"
+                        className="w-full sm:w-56 pl-8 pr-7 py-1.5 bg-white border border-zinc-300 rounded-xl text-xs text-zinc-800 focus:outline-none focus:ring-1 focus:ring-teal-600"
+                      />
+                      {studentSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setStudentSearch('')}
+                          aria-label="Limpar busca de aluno"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    {!calculationData.isClosed && onOpenEditStudents && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditStudents(currentInstructor.id)}
+                        className="px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-semibold text-xs inline-flex items-center gap-1 transition-colors"
+                        title="Abrir tela de edição manual de valores por aluno"
+                      >
+                        <Edit3 className="w-3.5 h-3.5 text-teal-700" />
+                        <span>Editar Alunos</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -426,9 +486,22 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                             Nenhum atendimento ou aluno vinculado a este professor no período selecionado.
                           </td>
                         </tr>
+                      ) : filteredAttendedStudents.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="p-6 text-center text-zinc-500">
+                            <span className="italic">Nenhum aluno encontrado para "{studentSearch}".</span>{' '}
+                            <button
+                              type="button"
+                              onClick={() => setStudentSearch('')}
+                              className="text-teal-700 font-semibold hover:underline ml-1"
+                            >
+                              Limpar busca
+                            </button>
+                          </td>
+                        </tr>
                       ) : (
-                        calculationData.attendedStudents.map((item, idx) => (
-                          <tr key={idx} className="hover:bg-zinc-50/60">
+                        filteredAttendedStudents.map((item, idx) => (
+                          <tr key={`${item.studentId}-${idx}`} className="hover:bg-zinc-50/60">
                             <td className="p-3 font-bold text-zinc-900">
                               {item.studentName}
                             </td>
@@ -525,11 +598,46 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                 </div>
               </div>
 
-              {/* Tabela do Relatório - SEM VALORES INTEGRAIS */}
+              {/* Tabela do Relatório - SEM VALORES INTEGRAIS (em ordem alfabética) */}
               <div>
-                <h4 className="text-xs font-bold text-zinc-900 uppercase tracking-wider mb-2">
-                  Detalhamento de Alunos Atendidos e Valores de Comissão
-                </h4>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
+                  <h4 className="text-xs font-bold text-zinc-900 uppercase tracking-wider">
+                    Detalhamento de Alunos Atendidos e Valores de Comissão
+                  </h4>
+                  <div className="print:hidden flex items-center gap-2">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={studentSearch}
+                        onChange={(e) => setStudentSearch(e.target.value)}
+                        placeholder="Buscar aluno..."
+                        aria-label="Buscar aluno no relatório individual"
+                        className="w-full sm:w-52 pl-8 pr-7 py-1 bg-zinc-50 border border-zinc-300 rounded-lg text-xs text-zinc-800 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                      />
+                      {studentSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setStudentSearch('')}
+                          aria-label="Limpar busca de aluno"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {!calculationData.isClosed && onOpenEditStudents && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenEditStudents(currentInstructor.id)}
+                        className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-300 font-semibold text-xs inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Edit3 className="w-3 h-3 text-teal-700" />
+                        <span>Editar</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
                 
                 <table className="w-full text-left text-xs border border-zinc-200 rounded-xl overflow-hidden">
                   <thead>
@@ -542,20 +650,30 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
-                    {calculationData.attendedStudents.map((st, i) => (
-                      <tr key={i} className="hover:bg-zinc-50/50">
-                        <td className="p-2.5 text-zinc-400 font-mono text-[10px]">{i + 1}</td>
-                        <td className="p-2.5 font-bold text-zinc-900">{st.studentName}</td>
-                        <td className="p-2.5 text-zinc-700">{st.modalityName}</td>
-                        <td className="p-2.5 text-zinc-600">
-                          {st.details}
-                          {st.date && <span className="block text-[10px] text-zinc-400 font-mono">{st.date}</span>}
-                        </td>
-                        <td className="p-2.5 text-right font-mono font-bold text-zinc-900">
-                          R$ {st.commissionAmount.toFixed(2)}
+                    {filteredAttendedStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="p-4 text-center text-zinc-500 italic">
+                          {studentSearch.trim()
+                            ? `Nenhum aluno encontrado para "${studentSearch}".`
+                            : 'Nenhum atendimento registrado neste período.'}
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredAttendedStudents.map((st, i) => (
+                        <tr key={`${st.studentId}-${i}`} className="hover:bg-zinc-50/50">
+                          <td className="p-2.5 text-zinc-400 font-mono text-[10px]">{i + 1}</td>
+                          <td className="p-2.5 font-bold text-zinc-900">{st.studentName}</td>
+                          <td className="p-2.5 text-zinc-700">{st.modalityName}</td>
+                          <td className="p-2.5 text-zinc-600">
+                            {st.details}
+                            {st.date && <span className="block text-[10px] text-zinc-400 font-mono">{st.date}</span>}
+                          </td>
+                          <td className="p-2.5 text-right font-mono font-bold text-zinc-900">
+                            R$ {st.commissionAmount.toFixed(2)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                   <tfoot className="bg-zinc-100/80 border-t border-zinc-200 font-bold text-zinc-900">
                     <tr>

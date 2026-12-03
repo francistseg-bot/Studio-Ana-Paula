@@ -27,7 +27,10 @@ import {
   Student,
   StudentCommissionOverride,
 } from '../../types/studio';
-import { calculateInstructorCommission } from '../../utils/commissionCalculator';
+import {
+  calculateInstructorCommission,
+  compareCommissionItemsAlphabetically,
+} from '../../utils/commissionCalculator';
 import {
   buildIndividualCommissionPdfPayload,
   buildPdfPayloadFromClosing,
@@ -229,6 +232,14 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
           commissionAmount: item.commissionAmount,
         });
       });
+    });
+
+    entries.sort((a, b) => {
+      const byInst = a.instructorName.localeCompare(b.instructorName, 'pt-BR', {
+        sensitivity: 'base',
+      });
+      if (byInst !== 0) return byInst;
+      return compareCommissionItemsAlphabetically(a, b);
     });
 
     return entries;
@@ -1151,6 +1162,14 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
           initialMonth={selectedMonth}
           initialYear={selectedYear}
           companyData={companyData}
+          onOpenEditStudents={
+            canManageClosings
+              ? (instId) => {
+                  setClosingModalInstructorId(null);
+                  setEditingStudentsInstructorId(instId);
+                }
+              : undefined
+          }
         />
       )}
     </div>
