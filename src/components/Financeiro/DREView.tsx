@@ -16,7 +16,8 @@ import {
   HelpCircle,
   FileText,
   Lock,
-  Unlock
+  Unlock,
+  BarChart3
 } from 'lucide-react';
 import { 
   Student, 
@@ -76,7 +77,7 @@ export const DREView: React.FC<DREViewProps> = ({
   const [selectedMonth, setSelectedMonth] = useState<number>(currentDate.getMonth() + 1);
   const [selectedYear, setSelectedYear] = useState<number>(currentDate.getFullYear());
   const [activeDrillDown, setActiveDrillDown] = useState<
-    'faturamento' | 'recebidos' | 'pendentes' | 'comissoes' | 'despesas' | null
+    'faturamento' | 'recebidos' | 'pendentes' | 'comissoes' | 'despesas' | 'ticket_medio' | null
   >(null);
 
   const periodBounds = getMonthCalendarBounds(selectedMonth, selectedYear);
@@ -129,6 +130,75 @@ export const DREView: React.FC<DREViewProps> = ({
   const totalDescontosConcedidos = roundCurrency(
     Math.max(0, totalFaturamentoIntegral - totalFaturamentoPrevisto)
   );
+
+  // Ticket Médio do Mês (Previsto por Aluno Ativo, por Matrícula Ativa e Realizado em Caixa)
+  const ticketMedioPorAluno =
+    uniqueActiveStudentCount > 0
+      ? roundCurrency(totalFaturamentoPrevisto / uniqueActiveStudentCount)
+      : 0;
+
+  const ticketMedioPorMatricula =
+    activeEnrollmentEntries.length > 0
+      ? roundCurrency(totalFaturamentoPrevisto / activeEnrollmentEntries.length)
+      : 0;
+
+  const uniquePaidStudentCount = new Set(alunosRecebidosPairs.map((p) => p.student.id)).size;
+  const ticketMedioRecebidoPorAluno =
+    uniquePaidStudentCount > 0
+      ? roundCurrency(totalRecebidos / uniquePaidStudentCount)
+      : 0;
+
+  // Composição do Ticket Médio por Aluno (agrupando múltiplas matrículas no mesmo aluno)
+  const ticketMedioStudentBreakdown = Array.from(
+    activeEnrollmentEntries
+      .reduce((map, entry) => {
+        const fee =
+          entry.billing.status === 'pago'
+            ? entry.billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(entry.enrollment)
+            : getEnrollmentDiscountedFee(entry.enrollment);
+        const existing = map.get(entry.student.id);
+        if (existing) {
+          existing.modalities.push(entry.enrollment.modalityName);
+          existing.totalAmount = roundCurrency(existing.totalAmount + fee);
+          if (entry.billing.status !== 'pago') existing.allPaid = false;
+        } else {
+          map.set(entry.student.id, {
+            studentId: entry.student.id,
+            studentName: entry.student.name,
+            modalities: [entry.enrollment.modalityName],
+            totalAmount: roundCurrency(fee),
+            allPaid: entry.billing.status === 'pago',
+          });
+        }
+        return map;
+      }, new Map<string, { studentId: string; studentName: string; modalities: string[]; totalAmount: number; allPaid: boolean }>())
+      .values()
+  ).sort((a, b) => b.totalAmount - a.totalAmount || a.studentName.localeCompare(b.studentName, 'pt-BR'));
+
+  // Composição do Ticket Médio por Modalidade
+  const ticketMedioModalityBreakdown = Array.from(
+    activeEnrollmentEntries
+      .reduce((map, entry) => {
+        const modName = entry.enrollment.modalityName || 'Modalidade';
+        const fee =
+          entry.billing.status === 'pago'
+            ? entry.billing.effectivePaidAmount ?? getEnrollmentDiscountedFee(entry.enrollment)
+            : getEnrollmentDiscountedFee(entry.enrollment);
+        const existing = map.get(modName);
+        if (existing) {
+          existing.count += 1;
+          existing.totalRevenue = roundCurrency(existing.totalRevenue + fee);
+        } else {
+          map.set(modName, {
+            modalityName: modName,
+            count: 1,
+            totalRevenue: roundCurrency(fee),
+          });
+        }
+        return map;
+      }, new Map<string, { modalityName: string; count: number; totalRevenue: number }>())
+      .values()
+  ).sort((a, b) => b.totalRevenue - a.totalRevenue);
 
   // 4. Comissões dos Professores (Calculada sobre valor integral + ajustes por aluno pré-fechamento + fechamentos homologados)
   const instructorCommissions = instructors.map(inst => {
@@ -212,6 +282,11 @@ export const DREView: React.FC<DREViewProps> = ({
         ['   - Despesas a Liquidar', totalDespesasPendentes.toFixed(2), ''],
         ['(-) Comissões Totais dos Professores (Calculadas sobre Valor Integral)', totalComissoes.toFixed(2), `${((totalComissoes/totalFaturamentoPrevisto)*100 || 0).toFixed(1)}%`],
         ['(=) SALDO LÍQUIDO OPERACIONAL', saldoGeralPrevisto.toFixed(2), `${margemOperacional}%`],
+        [''],
+        ['INDICADORES GERENCIAIS DO MÊS', 'VALOR / QTD', 'REFERÊNCIA'],
+        ['Ticket Médio do Mês (Por Aluno Ativo)', ticketMedioPorAluno.toFixed(2), `${uniqueActiveStudentCount} aluno(s) ativo(s)`],
+        ['Ticket Médio por Matrícula Ativa', ticketMedioPorMatricula.toFixed(2), `${activeEnrollmentEntries.length} matrícula(s) ativa(s)`],
+        ['Ticket Médio Realizado em Caixa (Por Aluno Quitado)', ticketMedioRecebidoPorAluno.toFixed(2), `${uniquePaidStudentCount} aluno(s) quitado(s)`],
         [''],
         ['DETALHAMENTO DE COMISSÕES POR PROFISSIONAL'],
         ['Professor', 'Nº Alunos', 'Base de Faturamento (R$)', 'Comissão (%)', 'Valor a Pagar (R$)'],
@@ -312,7 +387,7 @@ export const DREView: React.FC<DREViewProps> = ({
         </div>
       </div>
 
-      {/* 6 BALÕES DETALHADOS COM LINK DIRETO PARA A RELAÇÃO DOS DADOS */}
+      {/* 7 BALÕES DETALHADOS COM LINK DIRETO PARA A RELAÇÃO DOS DADOS */}
       <div>
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-500">
@@ -323,7 +398,7 @@ export const DREView: React.FC<DREViewProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
           
           {/* Balão 1: Faturamento Total Previsto */}
           <button
@@ -480,7 +555,36 @@ export const DREView: React.FC<DREViewProps> = ({
             </div>
           </button>
 
-          {/* Balão 6: Saldo Geral Líquido */}
+          {/* Balão 6: Ticket Médio do Mês */}
+          <button
+            onClick={() => setActiveDrillDown(activeDrillDown === 'ticket_medio' ? null : 'ticket_medio')}
+            className={`p-4 rounded-2xl border text-left transition-all shadow-2xs flex flex-col justify-between ${
+              activeDrillDown === 'ticket_medio'
+                ? 'bg-sky-50 border-sky-500 ring-2 ring-sky-500/20'
+                : 'bg-white border-zinc-200 hover:border-sky-400 hover:bg-sky-50/30'
+            }`}
+          >
+            <div>
+              <div className="flex items-center justify-between text-xs text-zinc-500 mb-1.5">
+                <span className="font-semibold text-sky-900">Ticket Médio do Mês</span>
+                <span className="p-1 rounded-md bg-sky-100 text-sky-800">
+                  <BarChart3 className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="text-xl font-extrabold font-mono text-sky-950">
+                R$ {ticketMedioPorAluno.toFixed(2)}
+              </div>
+              <p className="text-[10px] text-sky-800 font-medium mt-1">
+                Por aluno · R$ {ticketMedioPorMatricula.toFixed(2)} / matrícula
+              </p>
+            </div>
+            <div className="mt-3 pt-2 border-t border-zinc-100 flex items-center justify-between text-[11px] text-sky-800 font-semibold">
+              <span>Ver composição</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </div>
+          </button>
+
+          {/* Balão 7: Saldo Geral Líquido */}
           <div className="p-4 rounded-2xl border border-zinc-900 bg-zinc-950 text-white shadow-md flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between text-xs text-zinc-400 mb-1.5">
@@ -498,7 +602,9 @@ export const DREView: React.FC<DREViewProps> = ({
             </div>
             <div className="mt-3 pt-2 border-t border-zinc-800 flex items-center justify-between text-[10px] text-zinc-400">
               <span>Entradas - Saídas</span>
-              <span className="text-emerald-400 font-bold">Positivo</span>
+              <span className={`font-bold ${saldoGeralPrevisto >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {saldoGeralPrevisto >= 0 ? 'Positivo' : 'Negativo'}
+              </span>
             </div>
           </div>
 
@@ -519,6 +625,7 @@ export const DREView: React.FC<DREViewProps> = ({
                   {activeDrillDown === 'pendentes' && 'Relação Detalhada: Mensalidades Ainda Pendentes (Cobrança)'}
                   {activeDrillDown === 'comissoes' && 'Relação Detalhada: Comissões Devidas aos Professores'}
                   {activeDrillDown === 'despesas' && 'Relação Detalhada: Contas a Pagar do Mês'}
+                  {activeDrillDown === 'ticket_medio' && 'Composição do Ticket Médio do Mês'}
                 </span>
               </h4>
               <p className="text-xs text-zinc-500">
@@ -779,6 +886,124 @@ export const DREView: React.FC<DREViewProps> = ({
             </div>
           )}
 
+          {/* Drill-down: Ticket Médio do Mês */}
+          {activeDrillDown === 'ticket_medio' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl bg-sky-50 border border-sky-200">
+                  <span className="text-[10px] uppercase font-bold text-sky-800 block">
+                    Ticket Médio por Aluno Ativo
+                  </span>
+                  <div className="text-lg font-extrabold font-mono text-sky-950 mt-0.5">
+                    R$ {ticketMedioPorAluno.toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-sky-700">
+                    R$ {totalFaturamentoPrevisto.toFixed(2)} ÷ {uniqueActiveStudentCount} aluno(s)
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-teal-50 border border-teal-200">
+                  <span className="text-[10px] uppercase font-bold text-teal-800 block">
+                    Ticket Médio por Matrícula
+                  </span>
+                  <div className="text-lg font-extrabold font-mono text-teal-950 mt-0.5">
+                    R$ {ticketMedioPorMatricula.toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-teal-700">
+                    R$ {totalFaturamentoPrevisto.toFixed(2)} ÷ {activeEnrollmentEntries.length} matrícula(s)
+                  </span>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                  <span className="text-[10px] uppercase font-bold text-emerald-800 block">
+                    Ticket Médio Recebido (Caixa)
+                  </span>
+                  <div className="text-lg font-extrabold font-mono text-emerald-950 mt-0.5">
+                    R$ {ticketMedioRecebidoPorAluno.toFixed(2)}
+                  </div>
+                  <span className="text-[10px] text-emerald-700">
+                    R$ {totalRecebidos.toFixed(2)} ÷ {uniquePaidStudentCount} aluno(s) quitado(s)
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="border border-zinc-200 rounded-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-zinc-50 border-b border-zinc-200 font-bold text-xs text-zinc-800">
+                    Média por Modalidade ({ticketMedioModalityBreakdown.length})
+                  </div>
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="bg-zinc-50/70 border-b border-zinc-200 text-zinc-600 font-semibold">
+                        <th className="p-2.5">Modalidade</th>
+                        <th className="p-2.5 text-center">Matrículas</th>
+                        <th className="p-2.5 text-right">Receita</th>
+                        <th className="p-2.5 text-right font-bold text-sky-900">Média</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100">
+                      {ticketMedioModalityBreakdown.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="p-4 text-center text-zinc-400 italic">
+                            Nenhuma matrícula ativa na competência.
+                          </td>
+                        </tr>
+                      ) : (
+                        ticketMedioModalityBreakdown.map((item) => {
+                          const avg = item.count > 0 ? roundCurrency(item.totalRevenue / item.count) : 0;
+                          return (
+                            <tr key={item.modalityName} className="hover:bg-zinc-50/50">
+                              <td className="p-2.5 font-semibold text-zinc-900">{item.modalityName}</td>
+                              <td className="p-2.5 text-center font-mono text-zinc-600">{item.count}</td>
+                              <td className="p-2.5 text-right font-mono text-zinc-700">R$ {item.totalRevenue.toFixed(2)}</td>
+                              <td className="p-2.5 text-right font-mono font-bold text-sky-900">R$ {avg.toFixed(2)}</td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="border border-zinc-200 rounded-xl overflow-hidden">
+                  <div className="px-3 py-2 bg-zinc-50 border-b border-zinc-200 font-bold text-xs text-zinc-800">
+                    Receita Consolidada por Aluno ({ticketMedioStudentBreakdown.length})
+                  </div>
+                  <div className="max-h-64 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="bg-zinc-50/70 border-b border-zinc-200 text-zinc-600 font-semibold">
+                          <th className="p-2.5">Aluno</th>
+                          <th className="p-2.5">Modalidades</th>
+                          <th className="p-2.5 text-right font-bold text-zinc-900">Total Mensal</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {ticketMedioStudentBreakdown.length === 0 ? (
+                          <tr>
+                            <td colSpan={3} className="p-4 text-center text-zinc-400 italic">
+                              Nenhum aluno ativo na competência.
+                            </td>
+                          </tr>
+                        ) : (
+                          ticketMedioStudentBreakdown.map((st) => (
+                            <tr key={st.studentId} className="hover:bg-zinc-50/50">
+                              <td className="p-2.5 font-bold text-zinc-900">{st.studentName}</td>
+                              <td className="p-2.5 text-zinc-600">{st.modalities.join(' + ')}</td>
+                              <td className="p-2.5 text-right font-mono font-bold text-zinc-900">
+                                R$ {st.totalAmount.toFixed(2)}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
         </div>
       )}
 
@@ -894,6 +1119,34 @@ export const DREView: React.FC<DREViewProps> = ({
                 <div className="text-[11px] text-zinc-400">
                   Margem: <span className="text-white font-bold">{margemOperacional}%</span>
                 </div>
+              </div>
+            </div>
+
+            {/* Indicador Gerencial: Ticket Médio no Demonstrativo Formal */}
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 border-t border-zinc-100 font-sans">
+              <div className="px-3.5 py-2.5 rounded-xl bg-sky-50/80 border border-sky-200/80 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-sky-900">
+                  Ticket Médio / Aluno ({uniqueActiveStudentCount})
+                </span>
+                <span className="font-mono font-bold text-xs text-sky-950">
+                  R$ {ticketMedioPorAluno.toFixed(2)}
+                </span>
+              </div>
+              <div className="px-3.5 py-2.5 rounded-xl bg-zinc-50 border border-zinc-200 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-zinc-700">
+                  Ticket Médio / Matrícula ({activeEnrollmentEntries.length})
+                </span>
+                <span className="font-mono font-bold text-xs text-zinc-900">
+                  R$ {ticketMedioPorMatricula.toFixed(2)}
+                </span>
+              </div>
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200/80 flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-emerald-900">
+                  Ticket Médio Recebido ({uniquePaidStudentCount})
+                </span>
+                <span className="font-mono font-bold text-xs text-emerald-950">
+                  R$ {ticketMedioRecebidoPorAluno.toFixed(2)}
+                </span>
               </div>
             </div>
           </div>
