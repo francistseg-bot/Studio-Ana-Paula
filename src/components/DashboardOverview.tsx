@@ -25,7 +25,12 @@ import {
   MonthlyCommissionClosing,
   CommissionOverridesMap,
 } from '../types/studio';
-import { getEffectiveBillingStatus } from '../utils/billingStatus';
+import {
+  formatIsoDateBr,
+  getEffectiveBillingStatus,
+  isEnrollmentPausedOnDate,
+} from '../utils/billingStatus';
+import { toLocalIsoDate } from '../utils/agendaProjection';
 import {
   canAccessTab,
   canViewMultipleAgendas,
@@ -122,10 +127,19 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     return false;
   });
 
+  const todayIso = toLocalIsoDate(today);
   const activeStudents = visibleStudents.filter(s => s.status === 'ativo');
   const inactiveStudents = visibleStudents.filter(s => s.status === 'inativo');
   const activeEnrollmentsCount = activeStudents.reduce(
-    (acc, s) => acc + getStudentEnrollments(s).length,
+    (acc, s) =>
+      acc +
+      getStudentEnrollments(s).filter(enr => !isEnrollmentPausedOnDate(enr, todayIso)).length,
+    0
+  );
+  const pausedEnrollmentsCount = activeStudents.reduce(
+    (acc, s) =>
+      acc +
+      getStudentEnrollments(s).filter(enr => isEnrollmentPausedOnDate(enr, todayIso)).length,
     0
   );
 
@@ -135,18 +149,18 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   }));
 
   const upToDateStudents = activeBillingSummaries.filter(
-    ({ summary }) => summary.totalCount > 0 && summary.status === 'pago'
+    ({ summary }) => summary.unpausedCount > 0 && summary.status === 'pago'
   );
 
   const overdueStudents = activeBillingSummaries.filter(
-    ({ summary }) => summary.totalCount > 0 && summary.status === 'vencido'
+    ({ summary }) => summary.unpausedCount > 0 && summary.status === 'vencido'
   );
 
   const totalOverdueAmount = activeBillingSummaries.reduce(
     (acc, { summary }) =>
       acc +
       summary.evaluations
-        .filter(e => e.billing.status === 'vencido')
+        .filter(e => !e.isPaused && e.billing.status === 'vencido')
         .reduce((sub, e) => sub + e.discountedFee, 0),
     0
   );
@@ -155,7 +169,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     (acc, { summary }) =>
       acc +
       summary.evaluations
-        .filter(e => e.billing.status === 'pago')
+        .filter(e => !e.isPaused && e.billing.status === 'pago')
         .reduce((sub, e) => sub + (e.billing.effectivePaidAmount ?? e.discountedFee), 0),
     0
   );
@@ -290,7 +304,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 {activeEnrollmentsCount}
               </div>
               <p className="text-[11px] text-indigo-700 font-medium mt-1">
-                {activeEnrollmentsCount > activeStudents.length
+                {pausedEnrollmentsCount > 0
+                  ? `${pausedEnrollmentsCount} matrícula(s) em pausa`
+                  : activeEnrollmentsCount > activeStudents.length
                   ? `${activeEnrollmentsCount - activeStudents.length} modalidade(s) adicional(is)`
                   : 'Modalidades em andamento'}
               </p>
@@ -541,29 +557,38 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
                   <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
                     {enrollments.length > 0 && canFinanceiro ? (
-                      <span className={`text-[11px] font-mono font-semibold px-2.5 py-1 rounded-lg ${
-                        isOverdue
-                          ? 'bg-rose-100 text-rose-800'
-                          : isUpcoming
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-emerald-100 text-emerald-800'
-                      }`}>
-                        {isOverdue
-                          ? 'Vencido'
-                          : isUpcoming
-                          ? cycleSummary.isPartiallyPaid
-                            ? `Parcial (${cycleSummary.paidCount}/${cycleSummary.totalCount})`
-                            : enrollments.length === 1
-                            ? `A Vencer (Dia ${enrollments[0].dueDay})`
-                            : 'A Vencer'
-                          : 'Pago'}{' '}
-                        · R$ {cycleSummary.discountedTotal.toFixed(2)}
-                        {cycleSummary.originalTotal > cycleSummary.discountedTotal && (
-                          <span className="ml-1 text-[10px] opacity-80">
-                            (Orig. R$ {cycleSummary.originalTotal.toFixed(2)})
-                          </span>
-                        )}
-                      </span>
+                      cycleSummary.allPaused ? (
+                        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-sky-100 text-sky-800 border border-sky-200">
+                          Matrícula Pausada
+                          {enrollments[0]?.pauseEndDate
+                            ? ` até ${formatIsoDateBr(enrollments[0].pauseEndDate)}`
+                            : ''}
+                        </span>
+                      ) : (
+                        <span className={`text-[11px] font-mono font-semibold px-2.5 py-1 rounded-lg ${
+                          isOverdue
+                            ? 'bg-rose-100 text-rose-800'
+                            : isUpcoming
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}>
+                          {isOverdue
+                            ? 'Vencido'
+                            : isUpcoming
+                            ? cycleSummary.isPartiallyPaid
+                              ? `Parcial (${cycleSummary.paidCount}/${cycleSummary.unpausedCount})`
+                              : cycleSummary.unpausedCount === 1
+                              ? `A Vencer (Dia ${cycleSummary.evaluations.find(e => !e.isPaused)?.enrollment.dueDay ?? enrollments[0].dueDay})`
+                              : 'A Vencer'
+                            : 'Pago'}{' '}
+                          · R$ {cycleSummary.discountedTotal.toFixed(2)}
+                          {cycleSummary.originalTotal > cycleSummary.discountedTotal && (
+                            <span className="ml-1 text-[10px] opacity-80">
+                              (Orig. R$ {cycleSummary.originalTotal.toFixed(2)})
+                            </span>
+                          )}
+                        </span>
+                      )
                     ) : enrollments.length === 0 ? (
                       <span className="text-[11px] text-zinc-400 italic">
                         Sem matrícula ativa

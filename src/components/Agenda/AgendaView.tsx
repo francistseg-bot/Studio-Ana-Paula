@@ -44,10 +44,12 @@ import {
 import { getEnrollmentSlots } from '../../utils/enrollmentSchedule';
 import { getStudentEnrollments } from '../../utils/studentEnrollments';
 import {
+  enrollmentMatchesDayOfWeek,
   getProjectedSessionFor,
   getProjectedSessionsForDate,
   toLocalIsoDate
 } from '../../utils/agendaProjection';
+import { isEnrollmentPausedOnDate } from '../../utils/billingStatus';
 import {
   canViewMultipleAgendas,
   canViewRevenueAmounts,
@@ -238,7 +240,16 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       .flatMap(st =>
         getStudentEnrollments(st).flatMap(enr =>
           getEnrollmentSlots(enr)
-            .filter(sl => effectiveInstructorFilter === 'all' || sl.instructorId === effectiveInstructorFilter)
+            .filter(sl => {
+              if (effectiveInstructorFilter !== 'all' && sl.instructorId !== effectiveInstructorFilter) {
+                return false;
+              }
+              const matchingWeekDays = weekDates.filter(wd =>
+                enrollmentMatchesDayOfWeek([sl.day], new Date(wd.date + 'T12:00:00').getDay())
+              );
+              if (matchingWeekDays.length === 0) return true;
+              return matchingWeekDays.some(wd => !isEnrollmentPausedOnDate(enr, wd.date));
+            })
             .map(sl => sl.time)
         )
       );

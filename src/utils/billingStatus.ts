@@ -83,8 +83,67 @@ export function getCycleDueDateIso(
   return getPeriodDueDateIso(dueDay, targetMonth, targetYear);
 }
 
+function isValidIsoDate(value?: string | null): value is string {
+  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value));
+}
+
+export function formatIsoDateBr(isoDate?: string): string {
+  if (!isValidIsoDate(isoDate)) return isoDate || '';
+  const [y, m, d] = isoDate.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+/**
+ * Indica se a matrícula está dentro de um período de pausa definido na data informada (YYYY-MM-DD).
+ */
+export function isEnrollmentPausedOnDate(
+  enrollment?: Enrollment | null,
+  dateIso?: string
+): boolean {
+  if (!enrollment || !isValidIsoDate(enrollment.pauseStartDate)) return false;
+  const targetIso = isValidIsoDate(dateIso) ? dateIso : toLocalIsoDate(new Date());
+  if (targetIso < enrollment.pauseStartDate) return false;
+  if (isValidIsoDate(enrollment.pauseEndDate)) {
+    return targetIso <= enrollment.pauseEndDate;
+  }
+  return true;
+}
+
+/**
+ * Indica se a matrícula possui pausa ativa hoje ou agendada para o futuro.
+ */
+export function hasScheduledOrActivePause(
+  enrollment?: Enrollment | null,
+  referenceIso?: string
+): boolean {
+  if (!enrollment || !isValidIsoDate(enrollment.pauseStartDate)) return false;
+  const targetIso = isValidIsoDate(referenceIso) ? referenceIso : toLocalIsoDate(new Date());
+  if (isValidIsoDate(enrollment.pauseEndDate)) {
+    return enrollment.pauseEndDate >= targetIso;
+  }
+  return true;
+}
+
+/**
+ * Indica se o período de pausa da matrícula sobrepõe a competência (Mês/Ano) informada.
+ */
+export function isEnrollmentPausedInPeriod(
+  enrollment: Enrollment | undefined | null,
+  month: number,
+  year: number
+): boolean {
+  if (!enrollment || !isValidIsoDate(enrollment.pauseStartDate)) return false;
+  const bounds = getMonthCalendarBounds(month, year);
+  const startsBeforeOrInMonth = enrollment.pauseStartDate <= bounds.endDateIso;
+  const endsInOrAfterMonth =
+    !isValidIsoDate(enrollment.pauseEndDate) ||
+    enrollment.pauseEndDate >= bounds.startDateIso;
+  return startsBeforeOrInMonth && endsInOrAfterMonth;
+}
+
 /**
  * Indica se a matrícula já está ativa dentro da competência (Mês/Ano) selecionada.
+ * Matrículas em pausa no período não aparecem nas cobranças/relatórios, salvo competências já quitadas.
  */
 export function isEnrollmentActiveInPeriod(
   enrollment: Enrollment,
@@ -93,7 +152,14 @@ export function isEnrollmentActiveInPeriod(
   studentCreatedAt?: string
 ): boolean {
   const periodKey = getPeriodKey(month, year);
-  if (enrollment.monthlyPayments && enrollment.monthlyPayments[periodKey]) {
+  const existingRecord = enrollment.monthlyPayments?.[periodKey];
+  if (existingRecord?.status === 'em_dia') {
+    return true;
+  }
+  if (isEnrollmentPausedInPeriod(enrollment, month, year)) {
+    return false;
+  }
+  if (existingRecord) {
     return true;
   }
   const startRef = enrollment.startDate || studentCreatedAt || '';

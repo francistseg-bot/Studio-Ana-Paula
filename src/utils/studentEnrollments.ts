@@ -4,8 +4,11 @@ import {
   EffectiveBillingStatus,
   getEffectiveBillingStatus,
   getEffectiveBillingStatusForPeriod,
+  hasScheduledOrActivePause,
   isEnrollmentActiveInPeriod,
+  isEnrollmentPausedOnDate,
 } from './billingStatus';
+import { toLocalIsoDate } from './agendaProjection';
 import {
   getEnrollmentCommissionBaseFee,
   getEnrollmentDiscountedFee,
@@ -60,10 +63,20 @@ export function withSyncedEnrollments(student: Student, rawEnrollments: Enrollme
       uniqueId = `${baseId}_${suffix++}`;
     }
     seenIds.add(uniqueId);
-    return {
+    const cleaned: Enrollment = {
       ...enr,
       id: uniqueId,
     };
+    if (!cleaned.pauseStartDate) {
+      delete cleaned.pauseStartDate;
+      delete cleaned.pauseEndDate;
+      delete cleaned.pauseReason;
+    } else {
+      if (!cleaned.pauseEndDate) delete cleaned.pauseEndDate;
+      if (!cleaned.pauseReason?.trim()) delete cleaned.pauseReason;
+      else cleaned.pauseReason = cleaned.pauseReason.trim();
+    }
+    return cleaned;
   });
 
   const next: Student = { ...student };
@@ -277,11 +290,17 @@ export interface StudentEffectiveCycleSummary {
     billing: BillingEvaluation;
     originalFee: number;
     discountedFee: number;
+    isPaused: boolean;
+    hasScheduledPause: boolean;
   }>;
   status: EffectiveBillingStatus;
   isPartiallyPaid: boolean;
   paidCount: number;
   overdueCount: number;
+  pausedCount: number;
+  scheduledPauseCount: number;
+  unpausedCount: number;
+  allPaused: boolean;
   totalCount: number;
   originalTotal: number;
   discountedTotal: number;
@@ -289,12 +308,14 @@ export interface StudentEffectiveCycleSummary {
 }
 
 /**
- * Avalia o status financeiro consolidado do aluno no ciclo vigente (ou futuro de início).
+ * Avalia o status financeiro consolidado do aluno no ciclo vigente (ou futuro de início),
+ * desconsiderando matrículas atualmente pausadas das cobranças/atrasos.
  */
 export function getStudentEffectiveBillingStatus(
   student: Student,
   referenceDate: Date = new Date()
 ): StudentEffectiveCycleSummary {
+  const todayIso = toLocalIsoDate(referenceDate);
   const enrollments = getStudentEnrollments(student);
   const evaluations = enrollments.map((enr, index) => ({
     enrollment: enr,
@@ -302,30 +323,40 @@ export function getStudentEffectiveBillingStatus(
     billing: getEffectiveBillingStatus(enr, student.createdAt, referenceDate),
     originalFee: getEnrollmentOriginalFee(enr),
     discountedFee: getEnrollmentDiscountedFee(enr),
+    isPaused: isEnrollmentPausedOnDate(enr, todayIso),
+    hasScheduledPause: hasScheduledOrActivePause(enr, todayIso),
   }));
 
   const totalCount = evaluations.length;
-  const paidCount = evaluations.filter((e) => e.billing.status === 'pago').length;
-  const overdueCount = evaluations.filter((e) => e.billing.status === 'vencido').length;
-  const isPartiallyPaid = paidCount > 0 && paidCount < totalCount;
+  const pausedCount = evaluations.filter((e) => e.isPaused).length;
+  const scheduledPauseCount = evaluations.filter((e) => e.hasScheduledPause).length;
+  const unpausedEvaluations = evaluations.filter((e) => !e.isPaused);
+  const unpausedCount = unpausedEvaluations.length;
+  const allPaused = totalCount > 0 && pausedCount === totalCount;
+
+  const billingScope = unpausedCount > 0 ? unpausedEvaluations : [];
+  const paidCount = billingScope.filter((e) => e.billing.status === 'pago').length;
+  const overdueCount = billingScope.filter((e) => e.billing.status === 'vencido').length;
+  const isPartiallyPaid = paidCount > 0 && paidCount < billingScope.length;
 
   const status: EffectiveBillingStatus =
-    totalCount > 0 && paidCount === totalCount
+    billingScope.length > 0 && paidCount === billingScope.length
       ? 'pago'
       : overdueCount > 0
       ? 'vencido'
       : 'a_vencer';
 
+  const totalBasis = unpausedCount > 0 ? unpausedEvaluations : evaluations;
   const originalTotal = roundCurrency(
-    evaluations.reduce((acc, e) => acc + e.originalFee, 0)
+    totalBasis.reduce((acc, e) => acc + e.originalFee, 0)
   );
   const discountedTotal = roundCurrency(
-    evaluations.reduce((acc, e) => acc + e.discountedFee, 0)
+    totalBasis.reduce((acc, e) => acc + e.discountedFee, 0)
   );
 
-  const unpaid = evaluations.filter((e) => e.billing.status !== 'pago');
+  const unpaid = billingScope.filter((e) => e.billing.status !== 'pago');
   const dueDateIso =
-    (unpaid.length > 0 ? unpaid : evaluations)
+    (unpaid.length > 0 ? unpaid : totalBasis)
       .map((e) => e.billing.dueDateIso)
       .sort()[0] || '';
 
@@ -336,6 +367,10 @@ export function getStudentEffectiveBillingStatus(
     isPartiallyPaid,
     paidCount,
     overdueCount,
+    pausedCount,
+    scheduledPauseCount,
+    unpausedCount,
+    allPaused,
     totalCount,
     originalTotal,
     discountedTotal,

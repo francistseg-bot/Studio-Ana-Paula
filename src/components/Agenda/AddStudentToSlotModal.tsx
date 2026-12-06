@@ -16,6 +16,7 @@ import {
   Instructor 
 } from '../../types/studio';
 import { formatStudentModalitiesSummary, getStudentEnrollments } from '../../utils/studentEnrollments';
+import { formatIsoDateBr, isEnrollmentPausedOnDate } from '../../utils/billingStatus';
 
 interface AddStudentToSlotModalProps {
   session: AgendaClassSession;
@@ -40,16 +41,23 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
   const [notes, setNotes] = useState('');
 
   const activeStudents = students.filter(s => s.status === 'ativo');
-  const filteredStudents = activeStudents.filter(s => 
-    s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.phone.includes(searchTerm) ||
-    formatStudentModalitiesSummary(s).toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredStudents = activeStudents.filter(s => {
+    const enrs = getStudentEnrollments(s);
+    const allPausedOnDate =
+      enrs.length > 0 && enrs.every(enr => isEnrollmentPausedOnDate(enr, session.date));
+    if (allPausedOnDate && !isReplacement) return false;
+    return (
+      s.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      s.phone.includes(searchTerm) ||
+      formatStudentModalitiesSummary(s).toLowerCase().includes(searchTerm.toLowerCase())
+    );
+  });
 
   const selectedStudent = activeStudents.find(s => s.id === selectedStudentId);
   const selectedStudentEnrollments = getStudentEnrollments(selectedStudent);
   const activeEnrollment =
     selectedStudentEnrollments.find(e => e.id === selectedEnrollmentId) ||
+    selectedStudentEnrollments.find(e => !isEnrollmentPausedOnDate(e, session.date)) ||
     selectedStudentEnrollments[0];
   const isDifferentInstructor = isReplacement && originalInstructorId !== session.instructorId;
   const originalInstructor = instructors.find(i => i.id === originalInstructorId);
@@ -57,7 +65,7 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
   const handleSelectStudent = (student: Student) => {
     setSelectedStudentId(student.id);
     const enrs = getStudentEnrollments(student);
-    const firstEnr = enrs[0];
+    const firstEnr = enrs.find(e => !isEnrollmentPausedOnDate(e, session.date)) || enrs[0];
     setSelectedEnrollmentId(firstEnr?.id || '');
     if (firstEnr?.instructorId) {
       setOriginalInstructorId(firstEnr.instructorId);
@@ -215,11 +223,15 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
                 }}
                 className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 text-xs font-medium"
               >
-                {selectedStudentEnrollments.map(enr => (
-                  <option key={enr.id} value={enr.id}>
-                    {enr.modalityName} · Prof. {enr.instructorName}
-                  </option>
-                ))}
+                {selectedStudentEnrollments.map(enr => {
+                  const paused = isEnrollmentPausedOnDate(enr, session.date);
+                  return (
+                    <option key={enr.id} value={enr.id}>
+                      {enr.modalityName} · Prof. {enr.instructorName}
+                      {paused ? ` (Pausada até ${formatIsoDateBr(enr.pauseEndDate)})` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           )}

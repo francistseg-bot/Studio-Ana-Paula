@@ -12,6 +12,7 @@ import {
   instructorMatchesSlot,
 } from './enrollmentSchedule';
 import { getStudentEnrollments } from './studentEnrollments';
+import { isEnrollmentPausedOnDate } from './billingStatus';
 
 export function toLocalIsoDate(date: Date): string {
   const y = date.getFullYear();
@@ -104,7 +105,10 @@ export function getProjectedSessionFor(params: {
           (sl.modalityId && enrollments.find(e => e.modalityId === sl.modalityId)) ||
           enrollments.find(e => e.modalityName && sl.notes?.includes(e.modalityName)) ||
           enrollments[0];
-        return matchedEnr ? isDateOnOrAfterStartDate(date, matchedEnr.startDate) : false;
+        return matchedEnr
+          ? isDateOnOrAfterStartDate(date, matchedEnr.startDate) &&
+              !isEnrollmentPausedOnDate(matchedEnr, date)
+          : false;
       })
     : [];
 
@@ -133,6 +137,7 @@ export function getProjectedSessionFor(params: {
     const enrollments = getStudentEnrollments(st);
     enrollments.forEach((enr, index) => {
       if (!isDateOnOrAfterStartDate(date, enr.startDate)) return;
+      if (isEnrollmentPausedOnDate(enr, date)) return;
 
       const enrId = enr.id || `${st.id}__enr_${index}`;
       if (
@@ -217,6 +222,7 @@ export function getProjectedSessionsForDate(params: {
       if (st.status !== 'ativo') return;
       getStudentEnrollments(st).forEach(enr => {
         if (!isDateOnOrAfterStartDate(date, enr.startDate)) return;
+        if (isEnrollmentPausedOnDate(enr, date)) return;
         const slots = getEnrollmentSlots(enr);
         slots.forEach(sl => {
           if (

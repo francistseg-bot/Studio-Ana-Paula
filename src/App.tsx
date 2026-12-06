@@ -64,6 +64,8 @@ import {
   getEffectiveBillingStatusForPeriod,
   getEffectiveExpenseStatusForPeriod,
   getPeriodDueDateIso,
+  isEnrollmentActiveInPeriod,
+  isEnrollmentPausedOnDate,
 } from './utils/billingStatus';
 import { getEnrollmentSlots } from './utils/enrollmentSchedule';
 import { getEnrollmentDiscountedFee, getEnrollmentOriginalFee } from './utils/enrollmentPricing';
@@ -700,10 +702,14 @@ export default function App() {
   ): { allSessions: AgendaClassSession[]; changedSessions: AgendaClassSession[] } => {
     const changedIds = new Set<string>();
 
-    // Remove auto-generated regular slots for this student before re-applying (preserves reposições e presenças/faltas já marcadas)
+    // Remove auto-generated scheduled slots for this student before re-applying (preserves reposições e histórico de presença/falta)
     const nextSessions: AgendaClassSession[] = currentSessions.map(sess => {
       const hadAutoSlot = sess.students.some(
-        sl => sl.studentId === student.id && !sl.notes?.includes('Reposição') && !sl.isReplacement
+        sl =>
+          sl.studentId === student.id &&
+          sl.attendanceStatus === 'agendado' &&
+          !sl.notes?.includes('Reposição') &&
+          !sl.isReplacement
       );
       if (!hadAutoSlot) {
         return sess;
@@ -712,7 +718,11 @@ export default function App() {
       return {
         ...sess,
         students: sess.students.filter(
-          sl => sl.studentId !== student.id || sl.notes?.includes('Reposição') || sl.isReplacement
+          sl =>
+            sl.studentId !== student.id ||
+            sl.attendanceStatus !== 'agendado' ||
+            Boolean(sl.notes?.includes('Reposição')) ||
+            Boolean(sl.isReplacement)
         ),
       };
     });
@@ -764,6 +774,7 @@ export default function App() {
           const dateIso = toLocalIsoDate(sessionDate);
 
           if (startDate && dateIso < startDate) continue;
+          if (isEnrollmentPausedOnDate(enr, dateIso)) continue;
 
           let sessionIndex = nextSessions.findIndex(
             s => s.date === dateIso && s.time === slotTime && s.instructorId === slotInstructorId
@@ -1011,15 +1022,10 @@ export default function App() {
         return withSyncedEnrollments(s, nextEnrollments);
       }
 
-      // Baixa/estorno consolidado: considera todas as matrículas ativas nesta competência
+      // Baixa/estorno consolidado: considera todas as matrículas ativas (não pausadas) nesta competência
       const activeEnrIds = new Set(
         enrollments
-          .filter((enr) => {
-            const evalRec = enr.monthlyPayments?.[periodKey];
-            if (evalRec) return true;
-            const startRef = enr.startDate || s.createdAt || '';
-            return !/^\d{4}-\d{2}/.test(startRef) || periodKey >= startRef.slice(0, 7);
-          })
+          .filter((enr) => isEnrollmentActiveInPeriod(enr, periodMonth, periodYear, s.createdAt))
           .map((e) => e.id!)
       );
       const targetIds = activeEnrIds.size > 0
@@ -1717,6 +1723,7 @@ export default function App() {
           onClose={() => setSelectedStudent(null)}
           onTogglePaymentStatus={handleTogglePaymentStatus}
           onToggleStudentStatus={handleToggleStudentStatus}
+          onUpdateStudent={handleUpdateStudent}
           canManagePayments={hasAnyPermission(currentUser, ['Visualizar Financeiro'])}
           canViewFinancialInfo={canViewRevenue}
           onEmitContract={(student) => {

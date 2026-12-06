@@ -16,10 +16,18 @@ import {
   FileCheck,
   UserX,
   UserCheck,
-  Clock
+  Clock,
+  PauseCircle,
+  PlayCircle
 } from 'lucide-react';
 import { Student } from '../../types/studio';
-import { getEffectiveBillingStatus } from '../../utils/billingStatus';
+import {
+  formatIsoDateBr,
+  getEffectiveBillingStatus,
+  hasScheduledOrActivePause,
+  isEnrollmentPausedOnDate,
+} from '../../utils/billingStatus';
+import { toLocalIsoDate } from '../../utils/agendaProjection';
 import {
   formatEnrollmentInstructorsSummary,
   getEnrollmentInstructorShares,
@@ -37,6 +45,7 @@ import {
   getEarliestEnrollmentStartDate,
   getStudentEffectiveBillingStatus,
   getStudentEnrollments,
+  withSyncedEnrollments,
 } from '../../utils/studentEnrollments';
 
 interface StudentDetailViewProps {
@@ -51,6 +60,7 @@ interface StudentDetailViewProps {
     targetEnrollmentId?: string
   ) => void;
   onToggleStudentStatus?: (studentId: string) => void;
+  onUpdateStudent?: (student: Student) => void;
   onEmitContract?: (student: Student) => void;
   canManagePayments?: boolean;
   canViewFinancialInfo?: boolean;
@@ -61,14 +71,30 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
   onClose,
   onTogglePaymentStatus,
   onToggleStudentStatus,
+  onUpdateStudent,
   onEmitContract,
   canManagePayments = true,
   canViewFinancialInfo = true,
 }) => {
+  const todayIso = toLocalIsoDate(new Date());
   const enrollments = getStudentEnrollments(student);
   const cycleSummary = getStudentEffectiveBillingStatus(student);
   const earliestStartDate = getEarliestEnrollmentStartDate(student);
   const overallTenure = calculateStudioTenure(earliestStartDate);
+
+  const handleResumeSingleEnrollment = (targetId: string) => {
+    if (!onUpdateStudent) return;
+    const nextEnrollments = enrollments.map((enr, index) => {
+      const enrId = enr.id || `${student.id}__enr_${index}`;
+      if (enrId !== targetId) return enr;
+      const next = { ...enr };
+      delete next.pauseStartDate;
+      delete next.pauseEndDate;
+      delete next.pauseReason;
+      return next;
+    });
+    onUpdateStudent(withSyncedEnrollments(student, nextEnrollments));
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
@@ -288,13 +314,22 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
             {enrollments.map((enr, index) => {
               const enrId = enr.id || `${student.id}__enr_${index}`;
               const billing = getEffectiveBillingStatus(enr, student.createdAt);
+              const isPausedToday = isEnrollmentPausedOnDate(enr, todayIso);
+              const hasScheduledPause = hasScheduledOrActivePause(enr, todayIso);
               const isPaid = billing.status === 'pago';
               const isUpcoming = billing.status === 'a_vencer';
               const isOverdue = billing.status === 'vencido';
               const tenure = calculateStudioTenure(enr.startDate);
 
               return (
-                <div key={enrId} className="p-4 rounded-xl bg-teal-50/50 border border-teal-200/60 space-y-2.5">
+                <div
+                  key={enrId}
+                  className={`p-4 rounded-xl border space-y-2.5 ${
+                    isPausedToday
+                      ? 'bg-sky-50/60 border-sky-200'
+                      : 'bg-teal-50/50 border-teal-200/60'
+                  }`}
+                >
                   <div className="flex items-center justify-between border-b border-teal-200/60 pb-2">
                     <div>
                       <span className="text-[10px] font-bold uppercase text-teal-800 tracking-wider block">
@@ -307,22 +342,57 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
 
                     {canViewFinancialInfo && (
                       <div className="text-right">
-                        <span className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-bold ${
-                          isOverdue
-                            ? 'bg-rose-100 text-rose-800'
-                            : isUpcoming
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-100 text-emerald-800'
-                        }`}>
-                          {isOverdue
-                            ? 'Mensalidade Vencida / Em Atraso'
-                            : isUpcoming
-                            ? `A Vencer (Dia ${enr.dueDay})`
-                            : 'Mensalidade Em Dia / Paga'}
-                        </span>
+                        {isPausedToday ? (
+                          <span className="inline-block px-2.5 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800">
+                            Matrícula Pausada no Período
+                          </span>
+                        ) : (
+                          <span className={`inline-block px-2.5 py-0.5 rounded text-[10px] font-bold ${
+                            isOverdue
+                              ? 'bg-rose-100 text-rose-800'
+                              : isUpcoming
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-100 text-emerald-800'
+                          }`}>
+                            {isOverdue
+                              ? 'Mensalidade Vencida / Em Atraso'
+                              : isUpcoming
+                              ? `A Vencer (Dia ${enr.dueDay})`
+                              : 'Mensalidade Em Dia / Paga'}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
+
+                  {hasScheduledPause && (
+                    <div className="p-2.5 rounded-lg bg-sky-100/80 border border-sky-200 flex items-center justify-between gap-2 flex-wrap text-[11px] text-sky-950">
+                      <div className="flex items-center gap-2">
+                        <PauseCircle className="w-4 h-4 text-sky-700 shrink-0" />
+                        <div>
+                          <span className="font-bold">
+                            {isPausedToday ? 'Em Pausa:' : 'Pausa Agendada:'}{' '}
+                            {formatIsoDateBr(enr.pauseStartDate)} até {formatIsoDateBr(enr.pauseEndDate)}
+                          </span>
+                          {enr.pauseReason && (
+                            <span className="block text-[10px] text-sky-800">
+                              Motivo: {enr.pauseReason}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {onUpdateStudent && (
+                        <button
+                          type="button"
+                          onClick={() => handleResumeSingleEnrollment(enrId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 font-semibold text-[10.5px]"
+                        >
+                          <PlayCircle className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Retomar Matrícula</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-700">
                     <div>

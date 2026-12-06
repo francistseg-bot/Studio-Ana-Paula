@@ -69,6 +69,9 @@ export interface Enrollment {
   discountAmount?: number;      // Valor do desconto concedido (monthlyFee - effectivePaidAmount)
   paymentMethod?: PaymentMethod; // Forma de pagamento registrada na baixa
   monthlyPayments?: Record<string, MonthlyEnrollmentPaymentRecord>; // Histórico e baixas por competência (YYYY-MM)
+  pauseStartDate?: string; // YYYY-MM-DD: início do período de pausa da matrícula
+  pauseEndDate?: string;   // YYYY-MM-DD: término do período de pausa da matrícula
+  pauseReason?: string;    // Motivo opcional da pausa
 }
 
 export interface CompanyData {

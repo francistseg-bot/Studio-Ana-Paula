@@ -25,7 +25,9 @@ import {
   Clock,
   Percent,
   Plus,
-  Layers
+  Layers,
+  PauseCircle,
+  PlayCircle
 } from 'lucide-react';
 import { Student, Modality, Instructor, Enrollment, EnrollmentScheduleSlot, CompanyData, StudioOperatingConfig } from '../../types/studio';
 import { ContratoModal } from '../Modals/ContratoModal';
@@ -36,7 +38,13 @@ import {
   DAY_NAME_TO_NUMBER
 } from '../../utils/scheduleSlots';
 import { toLocalIsoDate } from '../../utils/agendaProjection';
-import { getCycleDueDateIso, getEffectiveBillingStatus } from '../../utils/billingStatus';
+import {
+  formatIsoDateBr,
+  getCycleDueDateIso,
+  getEffectiveBillingStatus,
+  hasScheduledOrActivePause,
+  isEnrollmentPausedOnDate,
+} from '../../utils/billingStatus';
 import {
   formatEnrollmentInstructorsSummary,
   formatEnrollmentScheduleSummary,
@@ -120,7 +128,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
   onSelectStudentDetail,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'ativo' | 'inativo'>(
+  const [statusFilter, setStatusFilter] = useState<'all' | 'ativo' | 'pausado' | 'inativo'>(
     initialFilter?.status || 'all'
   );
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'em_dia' | 'pendente' | 'atrasado'>(
@@ -142,6 +150,18 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
   // Modal: Emissão de Contrato
   const [studentToContract, setStudentToContract] = useState<Student | null>(null);
+
+  // Modal: Pausar Matrícula por Período
+  const [pauseModalStudent, setPauseModalStudent] = useState<Student | null>(null);
+  const [pauseTargetEnrollmentIds, setPauseTargetEnrollmentIds] = useState<string[]>([]);
+  const [pauseStartInput, setPauseStartInput] = useState<string>(() => toLocalIsoDate(new Date()));
+  const [pauseEndInput, setPauseEndInput] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return toLocalIsoDate(d);
+  });
+  const [pauseReasonInput, setPauseReasonInput] = useState<string>('');
+  const [pauseFormError, setPauseFormError] = useState<string>('');
 
   // Form Fields - Aluno
   const [name, setName] = useState('');
@@ -725,10 +745,112 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     resetForm();
   };
 
-  // Totais gerais para cabeçalho/filtros (alunos únicos x matrículas)
+  const todayIso = toLocalIsoDate(new Date());
+
+  const addDaysIso = (baseIso: string, days: number): string => {
+    const base = /^\d{4}-\d{2}-\d{2}$/.test(baseIso)
+      ? new Date(baseIso + 'T12:00:00')
+      : new Date();
+    base.setDate(base.getDate() + days);
+    return toLocalIsoDate(base);
+  };
+
+  const handleOpenPauseModal = (student: Student) => {
+    const enrollments = getStudentEnrollments(student);
+    const pausedEnrs = enrollments.filter((enr) => hasScheduledOrActivePause(enr, todayIso));
+    const defaultStart = pausedEnrs[0]?.pauseStartDate || todayIso;
+    const defaultEnd = pausedEnrs[0]?.pauseEndDate || addDaysIso(defaultStart, 30);
+
+    setPauseModalStudent(student);
+    setPauseTargetEnrollmentIds(
+      pausedEnrs.length > 0
+        ? pausedEnrs.map((e) => e.id!).filter(Boolean)
+        : enrollments.map((e) => e.id!).filter(Boolean)
+    );
+    setPauseStartInput(defaultStart);
+    setPauseEndInput(defaultEnd);
+    setPauseReasonInput(pausedEnrs[0]?.pauseReason || '');
+    setPauseFormError('');
+  };
+
+  const handleSavePause = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pauseModalStudent) return;
+    if (!pauseStartInput || !pauseEndInput) {
+      setPauseFormError('Informe as datas de início e término da pausa.');
+      return;
+    }
+    if (pauseEndInput < pauseStartInput) {
+      setPauseFormError('A data de término não pode ser anterior à data de início.');
+      return;
+    }
+
+    const enrollments = getStudentEnrollments(pauseModalStudent);
+    if (enrollments.length === 0) return;
+
+    const targetIds = new Set(
+      pauseTargetEnrollmentIds.length > 0
+        ? pauseTargetEnrollmentIds
+        : enrollments.map((enr) => enr.id!).filter(Boolean)
+    );
+    if (targetIds.size === 0) {
+      setPauseFormError('Selecione ao menos uma matrícula para pausar.');
+      return;
+    }
+
+    const updatedEnrollments = enrollments.map((enr) => {
+      if (!enr.id || !targetIds.has(enr.id)) return enr;
+      return {
+        ...enr,
+        pauseStartDate: pauseStartInput,
+        pauseEndDate: pauseEndInput,
+        ...(pauseReasonInput.trim() ? { pauseReason: pauseReasonInput.trim() } : { pauseReason: undefined }),
+      };
+    });
+
+    const updatedStudent = withSyncedEnrollments(
+      { ...pauseModalStudent, status: 'ativo' },
+      updatedEnrollments
+    );
+    onUpdateStudent(updatedStudent);
+    setPauseModalStudent(null);
+  };
+
+  const handleResumeEnrollments = (clearOnlySelected: boolean = false) => {
+    if (!pauseModalStudent) return;
+    const enrollments = getStudentEnrollments(pauseModalStudent);
+    const selectedSet = new Set(pauseTargetEnrollmentIds);
+
+    const updatedEnrollments = enrollments.map((enr) => {
+      if (clearOnlySelected && selectedSet.size > 0 && enr.id && !selectedSet.has(enr.id)) {
+        return enr;
+      }
+      const next = { ...enr };
+      delete next.pauseStartDate;
+      delete next.pauseEndDate;
+      delete next.pauseReason;
+      return next;
+    });
+
+    const updatedStudent = withSyncedEnrollments(pauseModalStudent, updatedEnrollments);
+    onUpdateStudent(updatedStudent);
+    setPauseModalStudent(null);
+  };
+
+  // Totais gerais para cabeçalho/filtros (alunos únicos x matrículas não pausadas)
   const totalActiveEnrollmentsCount = students
     .filter(s => s.status === 'ativo')
-    .reduce((acc, s) => acc + getStudentEnrollments(s).length, 0);
+    .reduce(
+      (acc, s) =>
+        acc + getStudentEnrollments(s).filter(enr => !isEnrollmentPausedOnDate(enr, todayIso)).length,
+      0
+    );
+
+  const pausedStudentsCount = students.filter(
+    s =>
+      s.status === 'ativo' &&
+      getStudentEnrollments(s).some(enr => hasScheduledOrActivePause(enr, todayIso))
+  ).length;
 
   // Filter students
   const filteredStudents = students.filter((s) => {
@@ -746,7 +868,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
       (s.profession && s.profession.toLowerCase().includes(term)) ||
       (s.observations && s.observations.toLowerCase().includes(term));
 
-    const matchesStatus = statusFilter === 'all' || s.status === statusFilter;
+    const hasPause =
+      s.status === 'ativo' &&
+      enrollmentsList.some(enr => hasScheduledOrActivePause(enr, todayIso));
+
+    const matchesStatus =
+      statusFilter === 'all' ||
+      (statusFilter === 'pausado' ? hasPause : s.status === statusFilter);
 
     let matchesPayment = true;
     if (canViewFinancialInfo && paymentFilter !== 'all') {
@@ -754,7 +882,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         matchesPayment = false;
       } else {
         const billing = getStudentEffectiveBillingStatus(s);
-        if (paymentFilter === 'em_dia') matchesPayment = billing.status === 'pago';
+        if (billing.allPaused || billing.unpausedCount === 0) {
+          matchesPayment = false;
+        } else if (paymentFilter === 'em_dia') matchesPayment = billing.status === 'pago';
         else if (paymentFilter === 'pendente') matchesPayment = billing.status === 'a_vencer';
         else if (paymentFilter === 'atrasado') matchesPayment = billing.status === 'vencido';
       }
@@ -888,9 +1018,20 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
               className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
                 statusFilter === 'ativo' ? 'bg-white text-zinc-900 shadow-2xs font-bold' : 'text-zinc-600 hover:text-zinc-900'
               }`}
-              title={`${students.filter(s => s.status === 'ativo').length} alunos únicos ativos (${totalActiveEnrollmentsCount} matrículas ativas)`}
+              title={`${students.filter(s => s.status === 'ativo').length} alunos únicos ativos (${totalActiveEnrollmentsCount} matrículas ativas em andamento)`}
             >
               Ativos ({students.filter(s => s.status === 'ativo').length} · {totalActiveEnrollmentsCount} matr.)
+            </button>
+            <button
+              onClick={() => setStatusFilter('pausado')}
+              className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                statusFilter === 'pausado'
+                  ? 'bg-white text-sky-900 shadow-2xs font-bold'
+                  : 'text-zinc-600 hover:text-zinc-900'
+              }`}
+              title="Alunos ativos com matrícula em pausa ativa ou agendada"
+            >
+              Pausados ({pausedStudentsCount})
             </button>
             <button
               onClick={() => setStatusFilter('inativo')}
@@ -970,8 +1111,14 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
               const studentEnrollments = getStudentEnrollments(student);
               const billingSummary =
                 studentEnrollments.length > 0 ? getStudentEffectiveBillingStatus(student) : null;
-              const isOverdue = billingSummary?.status === 'vencido';
-              const isUpcoming = billingSummary?.status === 'a_vencer';
+              const isAllPaused = Boolean(billingSummary?.allPaused);
+              const hasActivePauseToday = Boolean((billingSummary?.pausedCount ?? 0) > 0);
+              const hasFuturePauseOnly = Boolean(
+                !hasActivePauseToday && (billingSummary?.scheduledPauseCount ?? 0) > 0
+              );
+              const hasAnyPause = hasActivePauseToday || hasFuturePauseOnly;
+              const isOverdue = !isAllPaused && billingSummary?.status === 'vencido';
+              const isUpcoming = !isAllPaused && billingSummary?.status === 'a_vencer';
               const earliestStart = getEarliestEnrollmentStartDate(student);
               const tenure = earliestStart ? calculateStudioTenure(earliestStart) : null;
 
@@ -1005,6 +1152,16 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                           }`}>
                             {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
                           </span>
+                          {hasActivePauseToday && (
+                            <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200">
+                              Em Pausa
+                            </span>
+                          )}
+                          {hasFuturePauseOnly && (
+                            <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">
+                              Pausa Agendada
+                            </span>
+                          )}
                           {studentEnrollments.length > 1 && (
                             <span className="inline-block px-1.5 py-0.2 rounded text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200/70">
                               {studentEnrollments.length} matrículas
@@ -1019,26 +1176,39 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
                     {canViewFinancialInfo && billingSummary && (
                       <div className="text-right shrink-0">
-                        <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
-                          isOverdue
-                            ? 'bg-rose-100 text-rose-800'
-                            : isUpcoming
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-100 text-emerald-800'
-                        }`}>
-                          {billingSummary.isPartiallyPaid
-                            ? `Parcial (${billingSummary.paidCount}/${billingSummary.totalCount})`
-                            : isOverdue
-                            ? 'Vencida'
-                            : isUpcoming && studentEnrollments.length === 1
-                            ? `Dia ${studentEnrollments[0].dueDay}`
-                            : isUpcoming
-                            ? 'A Vencer'
-                            : 'Pago'}
-                        </span>
-                        <div className="text-[11px] font-mono font-bold text-teal-900 mt-0.5">
-                          R$ {billingSummary.discountedTotal.toFixed(2)}
-                        </div>
+                        {isAllPaused ? (
+                          <>
+                            <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800">
+                              Pausada
+                            </span>
+                            <div className="text-[10px] text-sky-800 font-medium mt-0.5">
+                              Sem cobrança
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
+                              isOverdue
+                                ? 'bg-rose-100 text-rose-800'
+                                : isUpcoming
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}>
+                              {billingSummary.isPartiallyPaid
+                                ? `Parcial (${billingSummary.paidCount}/${billingSummary.unpausedCount})`
+                                : isOverdue
+                                ? 'Vencida'
+                                : isUpcoming && billingSummary.unpausedCount === 1
+                                ? `Dia ${billingSummary.evaluations.find(e => !e.isPaused)?.enrollment.dueDay ?? studentEnrollments[0].dueDay}`
+                                : isUpcoming
+                                ? 'A Vencer'
+                                : 'Pago'}
+                            </span>
+                            <div className="text-[11px] font-mono font-bold text-teal-900 mt-0.5">
+                              R$ {billingSummary.discountedTotal.toFixed(2)}
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1071,6 +1241,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               <span className="text-zinc-600 block">
                                 {formatEnrollmentScheduleSummary(enr)} · {formatEnrollmentInstructorsSummary(enr)}
                               </span>
+                              {hasScheduledOrActivePause(enr, todayIso) && (
+                                <span className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-semibold">
+                                  <PauseCircle className="w-3 h-3 shrink-0" />
+                                  Pausa: {formatIsoDateBr(enr.pauseStartDate)} → {formatIsoDateBr(enr.pauseEndDate)}
+                                </span>
+                              )}
                             </div>
                           ))}
                           {tenure && (
@@ -1093,13 +1269,28 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
                   <div className="flex flex-wrap items-center gap-1.5">
                     {student.status === 'ativo' ? (
-                      <button
-                        onClick={() => onToggleStudentStatus?.(student.id)}
-                        className="flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[11px]"
-                      >
-                        <UserX className="w-3 h-3 text-amber-700" />
-                        <span>Inativar</span>
-                      </button>
+                      <>
+                        <button
+                          onClick={() => onToggleStudentStatus?.(student.id)}
+                          className="flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[11px]"
+                        >
+                          <UserX className="w-3 h-3 text-amber-700" />
+                          <span>Inativar</span>
+                        </button>
+                        {studentEnrollments.length > 0 && (
+                          <button
+                            onClick={() => handleOpenPauseModal(student)}
+                            className={`flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold text-[11px] ${
+                              hasAnyPause
+                                ? 'border-sky-400 bg-sky-100 hover:bg-sky-200 text-sky-900'
+                                : 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800'
+                            }`}
+                          >
+                            <PauseCircle className="w-3 h-3 text-sky-700" />
+                            <span>{hasAnyPause ? 'Pausa' : 'Pausar'}</span>
+                          </button>
+                        )}
+                      </>
                     ) : (
                       <button
                         onClick={() => onToggleStudentStatus?.(student.id)}
@@ -1233,8 +1424,14 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                     const studentEnrollments = getStudentEnrollments(student);
                     const billingSummary =
                       studentEnrollments.length > 0 ? getStudentEffectiveBillingStatus(student) : null;
-                    const isOverdue = billingSummary?.status === 'vencido';
-                    const isUpcoming = billingSummary?.status === 'a_vencer';
+                    const isAllPaused = Boolean(billingSummary?.allPaused);
+                    const hasActivePauseToday = Boolean((billingSummary?.pausedCount ?? 0) > 0);
+                    const hasFuturePauseOnly = Boolean(
+                      !hasActivePauseToday && (billingSummary?.scheduledPauseCount ?? 0) > 0
+                    );
+                    const hasAnyPause = hasActivePauseToday || hasFuturePauseOnly;
+                    const isOverdue = !isAllPaused && billingSummary?.status === 'vencido';
+                    const isUpcoming = !isAllPaused && billingSummary?.status === 'a_vencer';
                     const earliestStart = getEarliestEnrollmentStartDate(student);
 
                     return (
@@ -1269,6 +1466,16 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                 }`}>
                                   {student.status === 'ativo' ? 'Ativo' : 'Inativo'}
                                 </span>
+                                {hasActivePauseToday && (
+                                  <span className="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-bold shrink-0 bg-sky-100 text-sky-800 border border-sky-200">
+                                    Em Pausa
+                                  </span>
+                                )}
+                                {hasFuturePauseOnly && (
+                                  <span className="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-bold shrink-0 bg-sky-50 text-sky-700 border border-sky-200">
+                                    Pausa Agendada
+                                  </span>
+                                )}
                                 {studentEnrollments.length > 1 && (
                                   <span
                                     className="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-bold shrink-0 bg-indigo-50 text-indigo-800 border border-indigo-200/70"
@@ -1356,6 +1563,15 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                       {formatEnrollmentScheduleSummary(enr)}
                                     </span>
                                   )}
+                                  {hasScheduledOrActivePause(enr, todayIso) && (
+                                    <span
+                                      className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.2 rounded bg-sky-100 text-sky-900 text-[9.5px] font-semibold"
+                                      title={enr.pauseReason ? `Motivo: ${enr.pauseReason}` : undefined}
+                                    >
+                                      <PauseCircle className="w-2.5 h-2.5 shrink-0" />
+                                      Pausa: {formatIsoDateBr(enr.pauseStartDate)} → {formatIsoDateBr(enr.pauseEndDate)}
+                                    </span>
+                                  )}
                                 </div>
                               ))}
                             </div>
@@ -1431,51 +1647,72 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                         {canViewFinancialInfo && (
                           <td className="px-2 xl:px-3 py-3 text-center">
                             {billingSummary ? (
-                              <div>
-                                <span className={`inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-tight ${
-                                  isOverdue
-                                    ? 'bg-rose-100 text-rose-800'
-                                    : isUpcoming
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-emerald-100 text-emerald-800'
-                                }`}>
-                                  {billingSummary.isPartiallyPaid
-                                    ? `Parcial (${billingSummary.paidCount}/${billingSummary.totalCount})`
-                                    : isOverdue
-                                    ? 'Vencida'
-                                    : isUpcoming && studentEnrollments.length === 1
-                                    ? `Dia ${studentEnrollments[0].dueDay}`
-                                    : isUpcoming
-                                    ? 'A Vencer'
-                                    : 'Em Dia'}
-                                </span>
-                                {billingSummary.originalTotal > billingSummary.discountedTotal ? (
-                                  <div className="mt-0.5 space-y-0.5">
-                                    <div className="text-[10.5px] font-mono font-bold text-teal-800">
+                              isAllPaused ? (
+                                <div>
+                                  <span className="inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-tight bg-sky-100 text-sky-800">
+                                    Pausada
+                                  </span>
+                                  <div className="text-[10px] font-medium text-sky-800 mt-0.5">
+                                    Sem cobrança no período
+                                  </div>
+                                  <div className="text-[9.5px] font-mono text-zinc-400 mt-0.5">
+                                    Base: R$ {billingSummary.discountedTotal.toFixed(2)}
+                                  </div>
+                                </div>
+                              ) : (
+                                <div>
+                                  <span className={`inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-tight ${
+                                    isOverdue
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : isUpcoming
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                  }`}>
+                                    {billingSummary.isPartiallyPaid
+                                      ? `Parcial (${billingSummary.paidCount}/${billingSummary.unpausedCount})`
+                                      : isOverdue
+                                      ? 'Vencida'
+                                      : isUpcoming && billingSummary.unpausedCount === 1
+                                      ? `Dia ${billingSummary.evaluations.find(e => !e.isPaused)?.enrollment.dueDay ?? studentEnrollments[0].dueDay}`
+                                      : isUpcoming
+                                      ? 'A Vencer'
+                                      : 'Em Dia'}
+                                  </span>
+                                  {billingSummary.originalTotal > billingSummary.discountedTotal ? (
+                                    <div className="mt-0.5 space-y-0.5">
+                                      <div className="text-[10.5px] font-mono font-bold text-teal-800">
+                                        R$ {billingSummary.discountedTotal.toFixed(2)}
+                                      </div>
+                                      <div className="flex items-center justify-center flex-wrap gap-0.5 text-[9.5px]">
+                                        <span className="line-through font-mono text-zinc-400">
+                                          R$ {billingSummary.originalTotal.toFixed(2)}
+                                        </span>
+                                        {billingSummary.unpausedCount === 1 && (
+                                          <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
+                                            -{getEnrollmentRecurringDiscountPercent(
+                                              billingSummary.evaluations.find(e => !e.isPaused)?.enrollment ?? studentEnrollments[0]
+                                            )}%
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="text-[10.5px] font-mono font-bold text-zinc-800 mt-0.5">
                                       R$ {billingSummary.discountedTotal.toFixed(2)}
                                     </div>
-                                    <div className="flex items-center justify-center flex-wrap gap-0.5 text-[9.5px]">
-                                      <span className="line-through font-mono text-zinc-400">
-                                        R$ {billingSummary.originalTotal.toFixed(2)}
-                                      </span>
-                                      {studentEnrollments.length === 1 && (
-                                        <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
-                                          -{getEnrollmentRecurringDiscountPercent(studentEnrollments[0])}%
-                                        </span>
-                                      )}
+                                  )}
+                                  {billingSummary.pausedCount > 0 && (
+                                    <div className="text-[9px] text-sky-700 font-semibold mt-0.5 leading-tight">
+                                      +{billingSummary.pausedCount} pausada
                                     </div>
-                                  </div>
-                                ) : (
-                                  <div className="text-[10.5px] font-mono font-bold text-zinc-800 mt-0.5">
-                                    R$ {billingSummary.discountedTotal.toFixed(2)}
-                                  </div>
-                                )}
-                                {studentEnrollments.length > 1 && (
-                                  <div className="text-[9px] text-zinc-500 font-mono mt-0.5 leading-tight">
-                                    ({studentEnrollments.map(e => `R$${getEnrollmentDiscountedFee(e).toFixed(0)}`).join(' + ')})
-                                  </div>
-                                )}
-                              </div>
+                                  )}
+                                  {studentEnrollments.length > 1 && billingSummary.pausedCount === 0 && (
+                                    <div className="text-[9px] text-zinc-500 font-mono mt-0.5 leading-tight">
+                                      ({studentEnrollments.map(e => `R$${getEnrollmentDiscountedFee(e).toFixed(0)}`).join(' + ')})
+                                    </div>
+                                  )}
+                                </div>
+                              )
                             ) : (
                               <span className="text-zinc-400 text-[10.5px] italic">Sem plano</span>
                             )}
@@ -1488,14 +1725,30 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             {/* Linha 1: Ações principais da matrícula e contrato */}
                             <div className="flex flex-wrap items-center justify-end gap-1">
                               {student.status === 'ativo' ? (
-                                <button
-                                  onClick={() => onToggleStudentStatus?.(student.id)}
-                                  className="inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[10px] transition-colors shadow-2xs"
-                                  title="Inativar aluno caso ele pare de fazer as aulas"
-                                >
-                                  <UserX className="w-3 h-3 text-amber-700 shrink-0" />
-                                  <span>Inativar</span>
-                                </button>
+                                <>
+                                  <button
+                                    onClick={() => onToggleStudentStatus?.(student.id)}
+                                    className="inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold text-[10px] transition-colors shadow-2xs"
+                                    title="Inativar aluno caso ele pare de fazer as aulas"
+                                  >
+                                    <UserX className="w-3 h-3 text-amber-700 shrink-0" />
+                                    <span>Inativar</span>
+                                  </button>
+                                  {studentEnrollments.length > 0 && (
+                                    <button
+                                      onClick={() => handleOpenPauseModal(student)}
+                                      className={`inline-flex items-center gap-1 px-1.5 xl:px-2 py-1 rounded-md border font-semibold text-[10px] transition-colors shadow-2xs ${
+                                        hasAnyPause
+                                          ? 'border-sky-400 bg-sky-100 hover:bg-sky-200 text-sky-900'
+                                          : 'border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800'
+                                      }`}
+                                      title="Pausar matrícula por um período definido (mantém aluno ativo, oculta de agendas e relatórios financeiros)"
+                                    >
+                                      <PauseCircle className="w-3 h-3 text-sky-700 shrink-0" />
+                                      <span>{hasAnyPause ? 'Pausa' : 'Pausar'}</span>
+                                    </button>
+                                  )}
+                                </>
                               ) : (
                                 <button
                                   onClick={() => onToggleStudentStatus?.(student.id)}
@@ -3140,6 +3393,283 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL: PAUSAR MATRÍCULA POR PERÍODO */}
+      {pauseModalStudent && (() => {
+        const modalEnrollments = getStudentEnrollments(pauseModalStudent);
+        const existingPausedCount = modalEnrollments.filter((enr) =>
+          hasScheduledOrActivePause(enr, todayIso)
+        ).length;
+
+        const applyQuickDuration = (mode: '15d' | '30d' | 'end_month' | 'next_month') => {
+          setPauseFormError('');
+          if (mode === '15d') {
+            const start = pauseStartInput || todayIso;
+            setPauseStartInput(start);
+            setPauseEndInput(addDaysIso(start, 14));
+          } else if (mode === '30d') {
+            const start = pauseStartInput || todayIso;
+            setPauseStartInput(start);
+            setPauseEndInput(addDaysIso(start, 29));
+          } else if (mode === 'end_month') {
+            const base = pauseStartInput
+              ? new Date(pauseStartInput + 'T12:00:00')
+              : new Date();
+            const lastDay = new Date(base.getFullYear(), base.getMonth() + 1, 0, 12, 0, 0);
+            setPauseStartInput(pauseStartInput || todayIso);
+            setPauseEndInput(toLocalIsoDate(lastDay));
+          } else if (mode === 'next_month') {
+            const now = new Date();
+            const firstNext = new Date(now.getFullYear(), now.getMonth() + 1, 1, 12, 0, 0);
+            const lastNext = new Date(now.getFullYear(), now.getMonth() + 2, 0, 12, 0, 0);
+            setPauseStartInput(toLocalIsoDate(firstNext));
+            setPauseEndInput(toLocalIsoDate(lastNext));
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-lg w-full p-6 my-auto text-xs space-y-4">
+              <div className="flex items-start justify-between pb-3 border-b border-zinc-100 gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-sky-100 text-sky-800 flex items-center justify-center shrink-0">
+                    <PauseCircle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-zinc-900">
+                      Pausar Matrícula por Período
+                    </h3>
+                    <p className="text-[11px] text-zinc-500">
+                      {pauseModalStudent.name}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPauseModalStudent(null)}
+                  className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-[11px] leading-relaxed">
+                O aluno continuará <strong>Ativo</strong> no cadastro, mas durante o período definido de pausa não aparecerá nas <strong>Agendas</strong> nem nos relatórios de <strong>Contas a Receber, DRE e Comissões</strong>.
+              </div>
+
+              <form onSubmit={handleSavePause} className="space-y-4">
+                {modalEnrollments.length > 1 ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-zinc-800">
+                        Selecione as matrículas a pausar *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (pauseTargetEnrollmentIds.length === modalEnrollments.length) {
+                            setPauseTargetEnrollmentIds([]);
+                          } else {
+                            setPauseTargetEnrollmentIds(
+                              modalEnrollments.map((e) => e.id!).filter(Boolean)
+                            );
+                          }
+                        }}
+                        className="text-[11px] font-semibold text-sky-700 hover:underline"
+                      >
+                        {pauseTargetEnrollmentIds.length === modalEnrollments.length
+                          ? 'Desmarcar todas'
+                          : 'Selecionar todas'}
+                      </button>
+                    </div>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                      {modalEnrollments.map((enr) => {
+                        const enrId = enr.id || '';
+                        const checked = pauseTargetEnrollmentIds.includes(enrId);
+                        const hasPauseEnr = hasScheduledOrActivePause(enr, todayIso);
+                        return (
+                          <label
+                            key={enrId}
+                            className={`flex items-center justify-between gap-2 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-sky-50/70 border-sky-300'
+                                : 'bg-zinc-50 border-zinc-200 hover:bg-zinc-100/70'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(ev) => {
+                                  setPauseTargetEnrollmentIds((prev) =>
+                                    ev.target.checked
+                                      ? [...prev, enrId]
+                                      : prev.filter((id) => id !== enrId)
+                                  );
+                                }}
+                                className="accent-sky-600 w-4 h-4 rounded shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <span className="font-bold text-zinc-900 block truncate">
+                                  {enr.modalityName}
+                                </span>
+                                <span className="text-[10px] text-zinc-500 block truncate">
+                                  {formatEnrollmentScheduleSummary(enr)} · Prof. {formatEnrollmentInstructorsSummary(enr)}
+                                </span>
+                              </div>
+                            </div>
+                            {hasPauseEnr && (
+                              <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[9.5px] font-bold shrink-0">
+                                {formatIsoDateBr(enr.pauseStartDate)} → {formatIsoDateBr(enr.pauseEndDate)}
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : modalEnrollments[0] ? (
+                  <div className="p-2.5 rounded-xl bg-zinc-50 border border-zinc-200 flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] font-semibold text-zinc-500 uppercase block">
+                        Matrícula Selecionada
+                      </span>
+                      <span className="font-bold text-zinc-900">
+                        {modalEnrollments[0].modalityName}
+                      </span>
+                      <span className="text-[10.5px] text-zinc-500 block">
+                        {formatEnrollmentScheduleSummary(modalEnrollments[0])} · Prof. {formatEnrollmentInstructorsSummary(modalEnrollments[0])}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Atalhos rápidos de duração */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-zinc-600 block">
+                    Atalhos de período:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyQuickDuration('15d')}
+                      className="px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-sky-100 text-zinc-700 hover:text-sky-900 font-semibold text-[11px] transition-colors"
+                    >
+                      15 dias
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickDuration('30d')}
+                      className="px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-sky-100 text-zinc-700 hover:text-sky-900 font-semibold text-[11px] transition-colors"
+                    >
+                      30 dias
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickDuration('end_month')}
+                      className="px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-sky-100 text-zinc-700 hover:text-sky-900 font-semibold text-[11px] transition-colors"
+                    >
+                      Até fim deste mês
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickDuration('next_month')}
+                      className="px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-sky-100 text-zinc-700 hover:text-sky-900 font-semibold text-[11px] transition-colors"
+                    >
+                      Próximo mês completo
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold text-zinc-700 block mb-1">
+                      Início da Pausa *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={pauseStartInput}
+                      onChange={(ev) => {
+                        setPauseStartInput(ev.target.value);
+                        setPauseFormError('');
+                      }}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 font-mono text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-zinc-700 block mb-1">
+                      Término da Pausa *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      min={pauseStartInput || undefined}
+                      value={pauseEndInput}
+                      onChange={(ev) => {
+                        setPauseEndInput(ev.target.value);
+                        setPauseFormError('');
+                      }}
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 font-mono text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-600"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-zinc-700 block mb-1">
+                    Motivo da Pausa (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={pauseReasonInput}
+                    onChange={(ev) => setPauseReasonInput(ev.target.value)}
+                    placeholder="Ex: Viagem, Férias, Recuperação médica..."
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-2 text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-sky-600"
+                  />
+                </div>
+
+                {pauseFormError && (
+                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold text-[11px]">
+                    {pauseFormError}
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    {existingPausedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleResumeEnrollments(false)}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold transition-colors"
+                      >
+                        <PlayCircle className="w-4 h-4 text-emerald-700" />
+                        <span>Retomar Matrícula</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setPauseModalStudent(null)}
+                      className="px-4 py-2 text-zinc-600 hover:bg-zinc-100 rounded-xl font-medium"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 px-5 py-2 bg-sky-700 hover:bg-sky-600 text-white rounded-xl font-semibold shadow-2xs transition-colors"
+                    >
+                      <PauseCircle className="w-4 h-4" />
+                      <span>Confirmar Pausa</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
             </div>
           </div>
         );

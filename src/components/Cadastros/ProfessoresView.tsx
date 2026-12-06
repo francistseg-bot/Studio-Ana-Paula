@@ -17,6 +17,7 @@ import { Instructor, Student, AgendaClassSession, Modality, MonthlyCommissionClo
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
 import { getInstructorShareForEnrollment } from '../../utils/enrollmentSchedule';
 import { getStudentEnrollments } from '../../utils/studentEnrollments';
+import { isEnrollmentActiveInPeriod } from '../../utils/billingStatus';
 
 interface ProfessoresViewProps {
   instructors: Instructor[];
@@ -157,7 +158,9 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
             s =>
               s.status === 'ativo' &&
               getStudentEnrollments(s).some(
-                enr => getInstructorShareForEnrollment(enr, inst).share > 0
+                enr =>
+                  getInstructorShareForEnrollment(enr, inst).share > 0 &&
+                  isEnrollmentActiveInPeriod(enr, currentMonth, currentYear, s.createdAt)
               )
           );
 
