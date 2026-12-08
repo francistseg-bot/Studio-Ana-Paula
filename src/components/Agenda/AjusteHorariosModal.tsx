@@ -33,7 +33,6 @@ export const AjusteHorariosModal: React.FC<AjusteHorariosModalProps> = ({
   const [studioHours, setStudioHours] = useState<DayScheduleHours[]>(
     JSON.parse(JSON.stringify(config.studioHours))
   );
-  const [defaultCapacity, setDefaultCapacity] = useState<number>(config.defaultCapacity || 4);
   const [selectedInstructorId, setSelectedInstructorId] = useState<string>(
     instructors[0]?.id || ''
   );
@@ -77,7 +76,7 @@ export const AjusteHorariosModal: React.FC<AjusteHorariosModalProps> = ({
 
   const handleSaveAll = () => {
     onSave({
-      defaultCapacity,
+      defaultCapacity: config.defaultCapacity || 99,
       studioHours,
       instructorCustomHours,
     });
@@ -149,30 +148,21 @@ export const AjusteHorariosModal: React.FC<AjusteHorariosModalProps> = ({
         {activeTab === 'studio' && !restrictedInstructorOnly && (
           <div className="overflow-y-auto pr-1 space-y-4 flex-1">
             
-            {/* Lotação máxima por horário */}
-            <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex items-center justify-between">
+            {/* Capacidade livre por horário */}
+            <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 flex items-center justify-between gap-3">
               <div>
                 <span className="font-bold text-zinc-900 block text-xs flex items-center gap-1.5">
                   <Users className="w-4 h-4 text-teal-700" />
-                  <span>Capacidade Máxima por Horário com o Mesmo Professor:</span>
+                  <span>Capacidade Livre por Horário:</span>
                 </span>
                 <p className="text-[11px] text-zinc-600 mt-0.5">
-                  Conforme solicitado, a plataforma permite alocar até 4 alunos por horário (1 por aparelho).
+                  Os horários da agenda possuem capacidade livre (sem limite fixo de alunos), permitindo incluir alunos avulsos e reposições conforme a necessidade do Studio.
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
-                <select
-                  value={defaultCapacity}
-                  onChange={(e) => setDefaultCapacity(Number(e.target.value))}
-                  className="bg-white border border-teal-300 rounded-lg px-3 py-1.5 font-bold font-mono text-teal-950 focus:outline-none focus:ring-1 focus:ring-teal-600"
-                >
-                  <option value={1}>1 aluno (Individual)</option>
-                  <option value={2}>2 alunos (Dupla)</option>
-                  <option value={3}>3 alunos (Trio)</option>
-                  <option value={4}>4 alunos (Até 4 alunos - Padrão Studio)</option>
-                </select>
-              </div>
+              <span className="shrink-0 bg-white border border-teal-300 rounded-lg px-3 py-1.5 font-bold font-mono text-teal-950 text-[11px]">
+                Sem limite
+              </span>
             </div>
 
             {/* Dias da Semana e Faixas de Horário */}

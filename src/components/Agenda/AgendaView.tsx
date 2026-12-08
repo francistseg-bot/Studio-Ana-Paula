@@ -20,7 +20,10 @@ import {
   CalendarDays,
   CalendarRange,
   Lock,
-  Palette
+  Palette,
+  FileText,
+  X,
+  Activity
 } from 'lucide-react';
 import { 
   AgendaViewMode, 
@@ -49,7 +52,8 @@ import {
   getProjectedSessionsForDate,
   toLocalIsoDate
 } from '../../utils/agendaProjection';
-import { isEnrollmentPausedOnDate } from '../../utils/billingStatus';
+import { formatIsoDateBr, isEnrollmentPausedOnDate } from '../../utils/billingStatus';
+import { CreateEvolutionInput } from '../../utils/studentEvolutions';
 import {
   canViewMultipleAgendas,
   canViewRevenueAmounts,
@@ -72,6 +76,7 @@ interface AgendaViewProps {
   onUpdateSessions: (newSessions: AgendaClassSession[]) => void;
   onUpdateOperatingConfig: (newConfig: StudioOperatingConfig) => void;
   onSelectStudentDetail: (student: Student) => void;
+  onAddStudentEvolution?: (studentId: string, evolution: CreateEvolutionInput) => void;
 }
 
 export const AgendaView: React.FC<AgendaViewProps> = ({
@@ -84,6 +89,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   onUpdateSessions,
   onUpdateOperatingConfig,
   onSelectStudentDetail,
+  onAddStudentEvolution,
 }) => {
   // Current view mode: 'dia', 'semana', 'mes' (Requested by Francis)
   const [viewMode, setViewMode] = useState<AgendaViewMode>('dia');
@@ -110,6 +116,13 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   } | null>(null);
   const [addStudentSession, setAddStudentSession] = useState<AgendaClassSession | null>(null);
   const [absenceMenuSlotId, setAbsenceMenuSlotId] = useState<string | null>(null);
+  const [presenceModalData, setPresenceModalData] = useState<{
+    session: AgendaClassSession;
+    slot: ClassStudentSlot;
+    wantObservation: boolean;
+    observationText: string;
+    error: string;
+  } | null>(null);
 
   const studentById = useMemo(
     () => new Map(students.map(s => [s.id, s])),
@@ -295,7 +308,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     baseSession: AgendaClassSession,
     slotId: string,
     newStatus: AttendanceStatus,
-    notes?: string
+    notes?: string,
+    attendanceObservation?: string
   ) => {
     const updatedSession: AgendaClassSession = {
       ...baseSession,
@@ -304,7 +318,10 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           return {
             ...slot,
             attendanceStatus: newStatus,
-            notes: notes || slot.notes
+            notes: notes || slot.notes,
+            ...(attendanceObservation !== undefined
+              ? { attendanceObservation }
+              : {}),
           };
         }
         return slot;
@@ -443,7 +460,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
             Agenda do Studio Ana Paula Rodrigues
           </h2>
           <p className="text-xs text-zinc-500">
-            Controle de presenças, faltas com/sem aviso prévio, reposições e turmas com até 4 alunos
+            Controle de presenças, faltas com/sem aviso prévio, reposições e turmas com capacidade livre por horário
           </p>
         </div>
 
@@ -662,7 +679,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       )}
 
       {/* ============================================================== */}
-      {/* VISTA 1: AGENDA POR DIA (Timeline detalhada com até 4 alunos) */}
+      {/* VISTA 1: AGENDA POR DIA (Timeline detalhada sem limite fixo)   */}
       {/* ============================================================== */}
       {viewMode === 'dia' && (
         <div className="space-y-4">
@@ -689,7 +706,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                   </div>
 
                   <span className="text-[11px] bg-zinc-800 text-teal-400 font-semibold px-2.5 py-1 rounded-lg border border-zinc-700">
-                    Máx. 4 alunos / horário
+                    Capacidade livre / horário
                   </span>
                 </div>
 
@@ -741,8 +758,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     return daySlots.map((time) => {
                       const session = getSessionFor(selectedDate, time, instructor.id);
                       const studentsInSlot = session.students;
-                      const maxCap = session.maxCapacity || operatingConfig.defaultCapacity || 4;
-                      const isFull = studentsInSlot.length >= maxCap;
+                      const emptyPlaceholderCount = Math.max(1, 4 - studentsInSlot.length);
 
                       return (
                       <div key={time} className="p-4 hover:bg-zinc-50/50 transition-colors">
@@ -755,28 +771,23 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                 {time}
                               </span>
                               <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                                isFull 
-                                  ? 'bg-rose-100 text-rose-800' 
-                                  : studentsInSlot.length > 0 
+                                studentsInSlot.length > 0 
                                   ? 'bg-teal-100 text-teal-900' 
                                   : 'bg-zinc-100 text-zinc-500'
                               }`}>
-                                {studentsInSlot.length}/4
+                                {studentsInSlot.length} {studentsInSlot.length === 1 ? 'aluno' : 'alunos'}
                               </span>
                             </div>
                             <span className="text-[10px] text-zinc-400 block mt-0.5">
-                              {isFull ? 'Turma Completa' : `${4 - studentsInSlot.length} vaga(s) livre(s)`}
+                              {studentsInSlot.length === 0 ? 'Horário livre' : 'Sem limite de vagas'}
                             </span>
                           </div>
 
-                          {/* 4 Apparatus Student Slots (Requested: Possibilitar a inclusão de até 4 alunos por horário) */}
+                          {/* Student Slots (Capacidade livre — permite 4+ alunos incluindo reposições) */}
                           <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                             
-                            {/* Render up to 4 cards */}
-                            {[0, 1, 2, 3].map((slotIdx) => {
-                              const slot = studentsInSlot[slotIdx];
-
-                              if (slot) {
+                            {/* Render ALL enrolled/scheduled students in this time slot */}
+                            {studentsInSlot.map((slot, slotIdx) => {
                                 const isPresente = slot.attendanceStatus === 'presente';
                                 const isFaltaComAviso = slot.attendanceStatus === 'falta_com_aviso';
                                 const isFaltaSemAviso = slot.attendanceStatus === 'falta_sem_aviso';
@@ -856,6 +867,26 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                           {slot.notes}
                                         </p>
                                       )}
+
+                                      {/* Observação clínica / Evolução registrada */}
+                                      {slot.attendanceObservation && (
+                                        <div
+                                          className="mt-1.5 p-1.5 rounded-lg bg-teal-50/90 border border-teal-200/80 text-[10px] text-teal-950 cursor-pointer hover:bg-teal-100/70 transition-colors"
+                                          onClick={() => {
+                                            const st = studentById.get(slot.studentId);
+                                            if (st) onSelectStudentDetail(st);
+                                          }}
+                                          title="Clique para abrir o prontuário completo do aluno"
+                                        >
+                                          <div className="flex items-center gap-1 font-bold text-teal-800">
+                                            <FileText className="w-3 h-3 shrink-0" />
+                                            <span>Evolução registrada</span>
+                                          </div>
+                                          <p className="line-clamp-2 text-[9.5px] text-teal-900 mt-0.5 leading-snug">
+                                            {slot.attendanceObservation}
+                                          </p>
+                                        </div>
+                                      )}
                                     </div>
 
                                     {/* Attendance Flag Controls (Requested by Francis) */}
@@ -863,16 +894,24 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                       
                                       <div className="flex items-center justify-between gap-1">
                                         
-                                        {/* Flag Presente */}
+                                        {/* Flag Presente (abre pergunta de observação para o prontuário) */}
                                         <button
                                           type="button"
-                                          onClick={() => handleUpdateAttendance(session, slot.id, 'presente')}
+                                          onClick={() =>
+                                            setPresenceModalData({
+                                              session,
+                                              slot,
+                                              wantObservation: false,
+                                              observationText: slot.attendanceObservation || '',
+                                              error: '',
+                                            })
+                                          }
                                           className={`flex-1 py-1 px-1.5 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-all ${
                                             isPresente
                                               ? 'bg-emerald-600 text-white shadow-2xs'
                                               : 'bg-zinc-100 text-zinc-700 hover:bg-emerald-100 hover:text-emerald-900'
                                           }`}
-                                          title="Marcar Presença Confirmada"
+                                          title="Marcar Presença e registrar observação opcional no prontuário"
                                         >
                                           <CheckCircle2 className="w-3 h-3" />
                                           <span>Presente</span>
@@ -955,12 +994,14 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                     </div>
                                   </div>
                                 );
-                              }
+                            })}
 
-                              // Vaga Livre (< 4 alunos)
+                            {/* Vagas disponíveis / botão sempre ativo para incluir novos alunos ou reposições */}
+                            {Array.from({ length: emptyPlaceholderCount }).map((_, emptyOffset) => {
+                              const slotNumber = studentsInSlot.length + emptyOffset + 1;
                               return (
                                 <button
-                                  key={slotIdx}
+                                  key={`empty-${emptyOffset}`}
                                   type="button"
                                   onClick={() => setAddStudentSession(session)}
                                   className="p-3 rounded-xl border border-dashed border-zinc-300 hover:border-teal-500 hover:bg-teal-50/30 text-zinc-400 hover:text-teal-700 transition-all flex flex-col items-center justify-center min-h-[130px] group"
@@ -969,7 +1010,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                     <Plus className="w-4 h-4 text-zinc-500 group-hover:text-teal-700" />
                                   </div>
                                   <span className="font-bold text-xs text-zinc-600 group-hover:text-teal-800">
-                                    Vaga {slotIdx + 1} de 4
+                                    Vaga {slotNumber}
                                   </span>
                                   <span className="text-[10px] text-zinc-400 group-hover:text-teal-600">
                                     + Incluir Aluno
@@ -1060,10 +1101,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                 <span className="font-bold text-zinc-800 truncate">
                                   {sess.instructorName.split(' ')[0]}
                                 </span>
-                                <span className={`px-1 rounded text-[9px] font-bold ${
-                                  sess.students.length >= 4 ? 'bg-rose-100 text-rose-800' : 'bg-teal-100 text-teal-800'
-                                }`}>
-                                  {sess.students.length}/4
+                                <span className="px-1 rounded text-[9px] font-bold bg-teal-100 text-teal-800">
+                                  {sess.students.length} al.
                                 </span>
                               </div>
 
@@ -1278,7 +1317,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
         />
       )}
 
-      {/* Modal 3: Incluir Aluno no Horário Livre (< 4 alunos) */}
+      {/* Modal 3: Incluir Aluno no Horário (Capacidade livre) */}
       {addStudentSession && (
         <AddStudentToSlotModal
           session={addStudentSession}
@@ -1288,6 +1327,183 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           onClose={() => setAddStudentSession(null)}
         />
       )}
+
+      {/* Modal 4: Confirmação de Presença com Pergunta de Observação (Evolução no Prontuário) */}
+      {presenceModalData && (() => {
+        const { session: pSession, slot: pSlot, wantObservation, observationText, error } = presenceModalData;
+        const pLegend = getSlotLegendInfo(pSlot, pSession);
+
+        const handleConfirmPresenceOnly = () => {
+          handleUpdateAttendance(pSession, pSlot.id, 'presente');
+          setPresenceModalData(null);
+        };
+
+        const handleSavePresenceWithEvolution = (e: React.FormEvent) => {
+          e.preventDefault();
+          const cleanText = observationText.trim();
+          if (!cleanText) {
+            setPresenceModalData(prev =>
+              prev ? { ...prev, error: 'Digite a observação sobre o atendimento antes de gravar.' } : null
+            );
+            return;
+          }
+
+          handleUpdateAttendance(pSession, pSlot.id, 'presente', undefined, cleanText);
+          onAddStudentEvolution?.(pSlot.studentId, {
+            date: todayIso,
+            sessionDate: pSession.date,
+            sessionTime: pSession.time,
+            instructorId: pSession.instructorId,
+            instructorName: pSession.instructorName,
+            modalityName: pLegend.fullModalityName,
+            note: cleanText,
+            recordedBy: currentUser?.name || pSession.instructorName,
+          });
+          setPresenceModalData(null);
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+            <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-md w-full p-6 my-auto text-xs space-y-4 animate-in fade-in zoom-in-95 duration-150">
+              {/* Header */}
+              <div className="flex items-start justify-between pb-3 border-b border-zinc-100 gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-zinc-900">
+                      Confirmar Presença
+                    </h3>
+                    <p className="text-[11px] text-zinc-500">
+                      {pSlot.studentName} · {pLegend.baseTitle}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPresenceModalData(null)}
+                  className="p-1 rounded-lg text-zinc-400 hover:text-zinc-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Detalhes do atendimento */}
+              <div className="p-3 rounded-xl bg-zinc-50 border border-zinc-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-700">
+                <span>
+                  Atendimento: <strong>{formatIsoDateBr(pSession.date)} às {pSession.time}</strong>
+                </span>
+                <span>
+                  Prof.: <strong>{pSession.instructorName}</strong>
+                </span>
+              </div>
+
+              {!wantObservation ? (
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-xl bg-teal-50/70 border border-teal-200 text-teal-950 space-y-1">
+                    <div className="flex items-center gap-1.5 font-bold text-xs">
+                      <Activity className="w-4 h-4 text-teal-700 shrink-0" />
+                      <span>Deseja adicionar uma observação sobre este atendimento?</span>
+                    </div>
+                    <p className="text-[11px] text-teal-800 leading-relaxed">
+                      Ao escolher <strong>Sim</strong>, você poderá registrar informações da aula diretamente no prontuário como histórico de evolução do aluno/paciente.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleConfirmPresenceOnly}
+                      className="px-4 py-2.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 font-semibold transition-colors"
+                    >
+                      Não, apenas marcar presença
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPresenceModalData(prev =>
+                          prev ? { ...prev, wantObservation: true, error: '' } : null
+                        )
+                      }
+                      className="px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-semibold shadow-2xs transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>Sim, adicionar observação</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleSavePresenceWithEvolution} className="space-y-3">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <label className="font-bold text-zinc-800">
+                      Observação / Evolução do Atendimento *
+                    </label>
+                    <span className="px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200 font-mono font-semibold text-[10px]">
+                      Data: {formatIsoDateBr(todayIso)}
+                    </span>
+                  </div>
+
+                  <textarea
+                    autoFocus
+                    rows={4}
+                    value={observationText}
+                    onChange={(ev) => {
+                      const val = ev.target.value;
+                      setPresenceModalData(prev =>
+                        prev ? { ...prev, observationText: val, error: '' } : null
+                      );
+                    }}
+                    placeholder="Descreva a evolução do aluno/paciente neste atendimento (exercícios realizados, carga, postura, resposta física, restrições...)"
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-xl p-3 text-zinc-900 placeholder-zinc-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/30 focus:border-teal-600 leading-relaxed resize-y"
+                  />
+
+                  <p className="text-[10.5px] text-zinc-500">
+                    Este registro será salvo no prontuário de <strong>{pSlot.studentName}</strong> na seção de <strong>Evolução</strong> com a data de inclusão.
+                  </p>
+
+                  {error && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-semibold text-[11px]">
+                      {error}
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-zinc-100 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPresenceModalData(prev =>
+                          prev ? { ...prev, wantObservation: false, error: '' } : null
+                        )
+                      }
+                      className="px-3 py-2 text-zinc-600 hover:bg-zinc-100 rounded-xl font-medium"
+                    >
+                      Voltar
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPresenceModalData(null)}
+                        className="px-3 py-2 text-zinc-600 hover:bg-zinc-100 rounded-xl font-medium"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold shadow-2xs transition-colors flex items-center gap-1.5"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>Gravar Presença e Evolução</span>
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );

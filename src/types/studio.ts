@@ -85,6 +85,19 @@ export interface CompanyData {
   contractTemplate: string; // Modelo padrão de contrato com tags
 }
 
+export interface StudentEvolutionRecord {
+  id: string;
+  date: string;           // YYYY-MM-DD (data da inclusão no prontuário)
+  recordedAt: string;     // ISO timestamp da gravação
+  sessionDate?: string;   // YYYY-MM-DD da aula na agenda
+  sessionTime?: string;   // HH:MM da aula
+  instructorId?: string;
+  instructorName?: string;
+  modalityName?: string;
+  note: string;           // Texto da observação / evolução do atendimento
+  recordedBy?: string;    // Usuário/profissional que registrou
+}
+
 export interface Student {
   id: string;
   name: string;
@@ -98,6 +111,7 @@ export interface Student {
   emergencyPhone: string;
   profession: string;
   observations: string;
+  evolutions?: StudentEvolutionRecord[]; // Histórico de evolução do aluno/paciente no prontuário
   consentImageUse: boolean; // Autoriza uso de imagem em redes sociais
   consentMedicalCertificate: boolean; // Ciente de apresentar anualmente atestado de aptidão física
   status: 'ativo' | 'inativo';
@@ -209,6 +223,7 @@ export interface ClassStudentSlot {
   rescheduledToInstructorId?: string;
   rescheduledToInstructorName?: string;
   notes?: string;
+  attendanceObservation?: string; // Observação clínica registrada ao marcar presença
 }
 
 export interface AgendaClassSession {

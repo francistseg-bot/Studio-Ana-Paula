@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { 
   X, 
   User, 
@@ -18,7 +18,10 @@ import {
   UserCheck,
   Clock,
   PauseCircle,
-  PlayCircle
+  PlayCircle,
+  Plus,
+  Trash2,
+  ClipboardList
 } from 'lucide-react';
 import { Student } from '../../types/studio';
 import {
@@ -47,6 +50,10 @@ import {
   getStudentEnrollments,
   withSyncedEnrollments,
 } from '../../utils/studentEnrollments';
+import {
+  CreateEvolutionInput,
+  getSortedStudentEvolutions,
+} from '../../utils/studentEvolutions';
 
 interface StudentDetailViewProps {
   student: Student;
@@ -61,6 +68,8 @@ interface StudentDetailViewProps {
   ) => void;
   onToggleStudentStatus?: (studentId: string) => void;
   onUpdateStudent?: (student: Student) => void;
+  onAddStudentEvolution?: (studentId: string, evolution: CreateEvolutionInput) => void;
+  onDeleteStudentEvolution?: (studentId: string, evolutionId: string) => void;
   onEmitContract?: (student: Student) => void;
   canManagePayments?: boolean;
   canViewFinancialInfo?: boolean;
@@ -72,15 +81,40 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
   onTogglePaymentStatus,
   onToggleStudentStatus,
   onUpdateStudent,
+  onAddStudentEvolution,
+  onDeleteStudentEvolution,
   onEmitContract,
   canManagePayments = true,
   canViewFinancialInfo = true,
 }) => {
   const todayIso = toLocalIsoDate(new Date());
   const enrollments = getStudentEnrollments(student);
+  const evolutions = getSortedStudentEvolutions(student);
   const cycleSummary = getStudentEffectiveBillingStatus(student);
   const earliestStartDate = getEarliestEnrollmentStartDate(student);
   const overallTenure = calculateStudioTenure(earliestStartDate);
+
+  const [isAddingEvolution, setIsAddingEvolution] = useState(false);
+  const [newEvolutionNote, setNewEvolutionNote] = useState('');
+
+  const formatRecordedTime = (recordedAt?: string): string => {
+    if (!recordedAt) return '';
+    const d = new Date(recordedAt);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  };
+
+  const handleSaveManualEvolution = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newEvolutionNote.trim();
+    if (!clean || !onAddStudentEvolution) return;
+    onAddStudentEvolution(student.id, {
+      date: todayIso,
+      note: clean,
+    });
+    setNewEvolutionNote('');
+    setIsAddingEvolution(false);
+  };
 
   const handleResumeSingleEnrollment = (targetId: string) => {
     if (!onUpdateStudent) return;
@@ -230,6 +264,132 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
           <p className="text-zinc-700 leading-relaxed pt-1">
             {student.observations || 'Nenhuma observação clínica registrada.'}
           </p>
+        </div>
+
+        {/* Evolução do Aluno / Paciente (Histórico de Atendimentos) */}
+        <div className="p-3.5 rounded-xl border border-teal-200/80 bg-teal-50/30 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 text-zinc-900 font-bold">
+              <ClipboardList className="w-4 h-4 text-teal-700" />
+              <span>Evolução do Aluno / Paciente</span>
+              <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 font-mono text-[10px] font-bold">
+                {evolutions.length}
+              </span>
+            </div>
+
+            {onAddStudentEvolution && (
+              <button
+                type="button"
+                onClick={() => setIsAddingEvolution((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-teal-50 text-teal-800 border border-teal-300 font-semibold text-[11px] transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isAddingEvolution ? 'Fechar' : 'Nova Evolução'}</span>
+              </button>
+            )}
+          </div>
+
+          {isAddingEvolution && onAddStudentEvolution && (
+            <form onSubmit={handleSaveManualEvolution} className="p-3 rounded-xl bg-white border border-teal-200 space-y-2">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <span className="font-bold text-zinc-700">Novo registro de evolução</span>
+                <span className="font-mono text-teal-800 font-semibold">
+                  Data: {formatIsoDateBr(todayIso)}
+                </span>
+              </div>
+              <textarea
+                rows={3}
+                autoFocus
+                value={newEvolutionNote}
+                onChange={(e) => setNewEvolutionNote(e.target.value)}
+                placeholder="Descreva a evolução, evolução postural, carga ou observação do atendimento..."
+                className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2.5 text-zinc-900 text-xs focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingEvolution(false);
+                    setNewEvolutionNote('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-zinc-600 hover:bg-zinc-100 font-medium text-[11px]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!newEvolutionNote.trim()}
+                  className="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-semibold text-[11px]"
+                >
+                  Gravar Evolução
+                </button>
+              </div>
+            </form>
+          )}
+
+          {evolutions.length === 0 ? (
+            <p className="text-[11px] text-zinc-500 italic bg-white/80 p-3 rounded-lg border border-zinc-200/70">
+              Nenhuma evolução registrada até o momento. Ao marcar presença na Agenda e optar por adicionar observação, o registro aparecerá aqui com a data de inclusão.
+            </p>
+          ) : (
+            <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
+              {evolutions.map((evo) => {
+                const timeStr = formatRecordedTime(evo.recordedAt);
+                return (
+                  <div
+                    key={evo.id}
+                    className="p-3 rounded-xl bg-white border border-zinc-200/90 shadow-2xs space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-50 text-teal-900 border border-teal-200 font-mono font-bold text-[10px]">
+                          <Calendar className="w-3 h-3 text-teal-700" />
+                          <span>
+                            {formatIsoDateBr(evo.date)}
+                            {timeStr ? ` às ${timeStr}` : ''}
+                          </span>
+                        </span>
+
+                        {evo.modalityName && (
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-700 font-semibold text-[10px]">
+                            {evo.modalityName}
+                          </span>
+                        )}
+
+                        {evo.sessionDate && evo.sessionTime && (
+                          <span className="text-[10px] text-zinc-500">
+                            Aula: {formatIsoDateBr(evo.sessionDate)} {evo.sessionTime}
+                          </span>
+                        )}
+                      </div>
+
+                      {onDeleteStudentEvolution && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteStudentEvolution(student.id, evo.id)}
+                          className="text-zinc-400 hover:text-rose-600 p-0.5 transition-colors"
+                          title="Excluir registro de evolução"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-zinc-800 leading-relaxed whitespace-pre-wrap">
+                      {evo.note}
+                    </p>
+
+                    {(evo.instructorName || evo.recordedBy) && (
+                      <div className="text-[10px] text-zinc-500 pt-0.5 border-t border-zinc-100 flex items-center justify-between gap-2 flex-wrap">
+                        {evo.instructorName && <span>Prof.: {evo.instructorName}</span>}
+                        {evo.recordedBy && <span>Registrado por: {evo.recordedBy}</span>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Termos de Consentimento Contratuais (Sim / Não) */}

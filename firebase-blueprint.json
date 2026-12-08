@@ -29,7 +29,8 @@
         "cpf": { "type": "string" },
         "status": { "type": "string" },
         "enrollment": { "type": "object" },
-        "enrollments": { "type": "array" }
+        "enrollments": { "type": "array" },
+        "evolutions": { "type": "array" }
       },
       "required": ["id", "name", "status"]
     },

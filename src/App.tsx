@@ -90,6 +90,11 @@ import {
   getStudentEnrollments,
   withSyncedEnrollments,
 } from './utils/studentEnrollments';
+import {
+  appendStudentEvolution,
+  CreateEvolutionInput,
+  removeStudentEvolution,
+} from './utils/studentEvolutions';
 import { consolidateDuplicateStudents } from './utils/studentConsolidation';
 
 export default function App() {
@@ -1168,6 +1173,46 @@ export default function App() {
     }
   };
 
+  const handleAddStudentEvolution = (studentId: string, evolutionInput: CreateEvolutionInput) => {
+    let updatedToSave: Student | null = null;
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (s.id === studentId) {
+          const updated = appendStudentEvolution(s, evolutionInput);
+          updatedToSave = updated;
+          return updated;
+        }
+        return s;
+      })
+    );
+    if (updatedToSave) {
+      saveDocument('students', updatedToSave);
+      if (selectedStudent && selectedStudent.id === studentId) {
+        setSelectedStudent(updatedToSave);
+      }
+    }
+  };
+
+  const handleDeleteStudentEvolution = (studentId: string, evolutionId: string) => {
+    let updatedToSave: Student | null = null;
+    setStudents((prev) =>
+      prev.map((s) => {
+        if (s.id === studentId) {
+          const updated = removeStudentEvolution(s, evolutionId);
+          updatedToSave = updated;
+          return updated;
+        }
+        return s;
+      })
+    );
+    if (updatedToSave) {
+      saveDocument('students', updatedToSave);
+      if (selectedStudent && selectedStudent.id === studentId) {
+        setSelectedStudent(updatedToSave);
+      }
+    }
+  };
+
   // Modality handlers
   const handleAddModality = (newMod: Modality) => {
     setModalities((prev) => [...prev, newMod]);
@@ -1526,6 +1571,7 @@ export default function App() {
                 saveDocument('settings', { id: 'operatingConfig', ...cfg });
               }}
               onSelectStudentDetail={(student) => setSelectedStudent(student)}
+              onAddStudentEvolution={handleAddStudentEvolution}
             />
           )}
 
@@ -1724,6 +1770,8 @@ export default function App() {
           onTogglePaymentStatus={handleTogglePaymentStatus}
           onToggleStudentStatus={handleToggleStudentStatus}
           onUpdateStudent={handleUpdateStudent}
+          onAddStudentEvolution={handleAddStudentEvolution}
+          onDeleteStudentEvolution={handleDeleteStudentEvolution}
           canManagePayments={hasAnyPermission(currentUser, ['Visualizar Financeiro'])}
           canViewFinancialInfo={canViewRevenue}
           onEmitContract={(student) => {

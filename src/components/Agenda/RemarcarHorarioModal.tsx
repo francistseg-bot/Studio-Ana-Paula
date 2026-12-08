@@ -78,10 +78,10 @@ export const RemarcarHorarioModal: React.FC<RemarcarHorarioModalProps> = ({
     targetDayOfWeek
   );
 
-  // Helper to get capacity of a slot on the target date (considering projected enrollments)
+  // Helper to get current student count of a slot on the target date (capacidade livre)
   const getSlotInfo = (time: string) => {
     const instObj = instructors.find(i => i.id === targetInstructorId) || instructors[0];
-    if (!instObj) return { count: 0, max: 4, isFull: false, free: 4 };
+    if (!instObj) return { count: 0 };
     const projected = getProjectedSessionFor({
       date: targetDate,
       time,
@@ -90,20 +90,12 @@ export const RemarcarHorarioModal: React.FC<RemarcarHorarioModalProps> = ({
       students,
       operatingConfig,
     });
-    const count = projected.students.length;
-    const max = projected.maxCapacity || operatingConfig.defaultCapacity || 4;
-    const isFull = count >= max;
-    return { count, max, isFull, free: Math.max(0, max - count) };
+    return { count: projected.students.length };
   };
 
   const currentSlotInfo = getSlotInfo(targetTime);
 
   const handleConfirm = () => {
-    if (currentSlotInfo.isFull) {
-      alert('Este horário já atingiu a capacidade máxima de 4 alunos. Por favor, selecione outro horário.');
-      return;
-    }
-
     onConfirmReschedule(
       sourceSession.id,
       slot.id,
@@ -208,10 +200,10 @@ export const RemarcarHorarioModal: React.FC<RemarcarHorarioModalProps> = ({
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-zinc-700 font-semibold block">
-                Selecione o Horário Disponível (Até 4 alunos por turma) *
+                Selecione o Horário para Reposição (Capacidade livre) *
               </label>
               <span className="text-[11px] text-zinc-500">
-                Capacidade: {currentSlotInfo.count} de {currentSlotInfo.max} alunos
+                Alocados no horário: {currentSlotInfo.count} {currentSlotInfo.count === 1 ? 'aluno' : 'alunos'}
               </span>
             </div>
 
@@ -229,19 +221,16 @@ export const RemarcarHorarioModal: React.FC<RemarcarHorarioModalProps> = ({
                     <button
                       key={t}
                       type="button"
-                      disabled={info.isFull}
                       onClick={() => setTargetTime(t)}
                       className={`py-2 px-1 rounded-xl border text-center transition-all flex flex-col items-center justify-center ${
-                        info.isFull
-                          ? 'bg-zinc-100 border-zinc-200 text-zinc-400 cursor-not-allowed opacity-50'
-                          : isSelected
+                        isSelected
                           ? 'bg-purple-600 text-white border-purple-600 font-bold shadow-2xs'
                           : 'bg-white border-zinc-200 text-zinc-800 hover:border-purple-300 hover:bg-purple-50/40'
                       }`}
                     >
                       <span className="font-mono text-xs">{t}</span>
                       <span className={`text-[9px] mt-0.5 ${isSelected ? 'text-purple-200' : 'text-zinc-400'}`}>
-                        {info.isFull ? 'Lotado' : `${info.free} vaga(s)`}
+                        {info.count === 0 ? 'Livre' : `${info.count} al.`}
                       </span>
                     </button>
                   );

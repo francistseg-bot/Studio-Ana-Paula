@@ -77,11 +77,6 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
   const handleConfirm = () => {
     if (!selectedStudent) return;
 
-    if (session.students.length >= session.maxCapacity) {
-      alert('Este horário já atingiu a capacidade máxima de 4 alunos.');
-      return;
-    }
-
     const newSlot: ClassStudentSlot = {
       id: `slot-${Date.now()}`,
       studentId: selectedStudent.id,
@@ -141,10 +136,10 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
         <div className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-50 border border-zinc-200 text-xs">
           <div className="flex items-center gap-1.5 text-zinc-700 font-semibold">
             <Users className="w-4 h-4 text-teal-600" />
-            <span>Capacidade da Turma:</span>
+            <span>Alunos no Horário:</span>
           </div>
           <span className="font-mono font-bold text-zinc-900 bg-white px-2 py-0.5 rounded border border-zinc-200">
-            {session.students.length} de {session.maxCapacity} vagas ocupadas ({session.maxCapacity - session.students.length} livre(s))
+            {session.students.length} {session.students.length === 1 ? 'aluno' : 'alunos'} · Inclusão livre (sem limite)
           </span>
         </div>
 
