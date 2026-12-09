@@ -1,4 +1,5 @@
 import { Enrollment, EnrollmentScheduleSlot, Instructor } from '../types/studio';
+import { NUMBER_TO_DAY_NAME } from './scheduleSlots';
 
 function normalizePersonName(value?: string): string {
   return (value || '')
@@ -32,6 +33,24 @@ export function instructorMatchesSlot(
  */
 export function getEnrollmentSlots(enrollment?: Enrollment | null): EnrollmentScheduleSlot[] {
   if (!enrollment) return [];
+
+  if (enrollment.isTrialClass) {
+    let resolvedDay = enrollment.scheduleDays?.[0] || 'Segunda';
+    if (enrollment.trialDate && /^\d{4}-\d{2}-\d{2}$/.test(enrollment.trialDate)) {
+      const parsed = new Date(enrollment.trialDate + 'T12:00:00');
+      if (!Number.isNaN(parsed.getTime())) {
+        resolvedDay = NUMBER_TO_DAY_NAME[parsed.getDay()] || resolvedDay;
+      }
+    }
+    return [
+      {
+        day: resolvedDay,
+        time: enrollment.trialTime || enrollment.scheduleTime || '08:00',
+        instructorId: enrollment.trialInstructorId || enrollment.instructorId || '',
+        instructorName: enrollment.trialInstructorName || enrollment.instructorName || 'A definir',
+      },
+    ];
+  }
 
   if (enrollment.scheduleSlots && enrollment.scheduleSlots.length > 0) {
     return enrollment.scheduleSlots.map((slot) => ({
@@ -145,6 +164,7 @@ export function getInstructorShareForEnrollment(
 }
 
 export function hasDistinctSlotTimesOrInstructors(enrollment?: Enrollment | null): boolean {
+  if (enrollment?.isTrialClass) return false;
   const slots = getEnrollmentSlots(enrollment);
   if (slots.length <= 1) return false;
   const uniqueTimes = new Set(slots.map((s) => s.time));
@@ -156,6 +176,15 @@ export function hasDistinctSlotTimesOrInstructors(enrollment?: Enrollment | null
 
 export function formatEnrollmentScheduleSummary(enrollment?: Enrollment | null): string {
   if (!enrollment) return 'A combinar';
+  if (enrollment.isTrialClass) {
+    const rawDate = enrollment.trialDate || enrollment.startDate;
+    const brDate =
+      rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+        ? rawDate.split('-').reverse().join('/')
+        : rawDate || 'Data a definir';
+    const trialTime = enrollment.trialTime || enrollment.scheduleTime || '08:00';
+    return `Experimental: ${brDate} às ${trialTime}`;
+  }
   const slots = getEnrollmentSlots(enrollment);
   if (slots.length === 0) return `${enrollment.daysPerWeek}x na semana às ${enrollment.scheduleTime}`;
 
@@ -170,6 +199,9 @@ export function formatEnrollmentScheduleSummary(enrollment?: Enrollment | null):
 
 export function formatEnrollmentInstructorsSummary(enrollment?: Enrollment | null): string {
   if (!enrollment) return 'A definir';
+  if (enrollment.isTrialClass) {
+    return enrollment.trialInstructorName || enrollment.instructorName || 'A definir';
+  }
   const shares = getEnrollmentInstructorShares(enrollment);
   if (shares.length === 0) return enrollment.instructorName || 'A definir';
   return shares.map((s) => s.instructorName).join(' / ');
@@ -177,6 +209,15 @@ export function formatEnrollmentInstructorsSummary(enrollment?: Enrollment | nul
 
 export function formatEnrollmentTimesForContract(enrollment?: Enrollment | null): string {
   if (!enrollment) return 'A combinar';
+  if (enrollment.isTrialClass) {
+    const rawDate = enrollment.trialDate || enrollment.startDate;
+    const brDate =
+      rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+        ? rawDate.split('-').reverse().join('/')
+        : rawDate || 'a definir';
+    const trialTime = enrollment.trialTime || enrollment.scheduleTime || '08:00';
+    return `Aula Experimental em ${brDate} às ${trialTime} (Sem custos)`;
+  }
   const slots = getEnrollmentSlots(enrollment);
   if (slots.length === 0) return enrollment.scheduleTime || 'A combinar';
 

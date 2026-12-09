@@ -49,6 +49,7 @@ import {
   getStudentPeriodFinancialSummary,
   StudentPeriodFinancialSummary,
 } from '../../utils/studentEnrollments';
+import { getPlanPeriodLabel } from '../../utils/modalityPlans';
 
 const PAYMENT_METHODS: { value: PaymentMethod; label: string; icon: React.ReactNode }[] = [
   { value: 'Pix', label: 'Pix', icon: <QrCode className="w-3.5 h-3.5" /> },
@@ -638,9 +639,16 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                                 }
                               >
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="font-semibold text-zinc-800">
-                                    {ev.enrollment.modalityName}
-                                  </span>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-semibold text-zinc-800">
+                                      {ev.enrollment.modalityName}
+                                    </span>
+                                    {ev.enrollment.planPeriod && ev.enrollment.planPeriod !== 'mensal' && (
+                                      <span className="px-1.5 py-0.2 rounded bg-teal-50 border border-teal-200 text-teal-800 text-[9.5px] font-bold">
+                                        {getPlanPeriodLabel(ev.enrollment.planPeriod)}
+                                      </span>
+                                    )}
+                                  </div>
                                   {activeCount > 1 && (
                                     <span
                                       className={`font-mono font-bold text-[11px] shrink-0 ${

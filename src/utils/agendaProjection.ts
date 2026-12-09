@@ -105,10 +105,25 @@ export function getProjectedSessionFor(params: {
           (sl.modalityId && enrollments.find(e => e.modalityId === sl.modalityId)) ||
           enrollments.find(e => e.modalityName && sl.notes?.includes(e.modalityName)) ||
           enrollments[0];
-        return matchedEnr
-          ? isDateOnOrAfterStartDate(date, matchedEnr.startDate) &&
-              !isEnrollmentPausedOnDate(matchedEnr, date)
-          : false;
+        if (!matchedEnr) return false;
+        if (matchedEnr.isTrialClass) {
+          return (
+            matchedEnr.trialDate === date &&
+            (matchedEnr.trialTime || matchedEnr.scheduleTime) === time &&
+            instructorMatchesSlot(
+              {
+                instructorId: matchedEnr.trialInstructorId || matchedEnr.instructorId,
+                instructorName: matchedEnr.trialInstructorName || matchedEnr.instructorName,
+              },
+              instructor
+            ) &&
+            !isEnrollmentPausedOnDate(matchedEnr, date)
+          );
+        }
+        return (
+          isDateOnOrAfterStartDate(date, matchedEnr.startDate) &&
+          !isEnrollmentPausedOnDate(matchedEnr, date)
+        );
       })
     : [];
 
@@ -136,6 +151,49 @@ export function getProjectedSessionFor(params: {
 
     const enrollments = getStudentEnrollments(st);
     enrollments.forEach((enr, index) => {
+      if (enr.isTrialClass) {
+        if (!enr.trialDate || enr.trialDate !== date) return;
+        if (isEnrollmentPausedOnDate(enr, date)) return;
+
+        const enrId = enr.id || `${st.id}__enr_${index}`;
+        if (
+          presentEnrollmentKeys.has(`${st.id}::${enrId}`) ||
+          (enr.modalityId && presentModalityKeys.has(`${st.id}::${enr.modalityId}`)) ||
+          presentLegacyIds.has(st.id)
+        ) {
+          return;
+        }
+
+        const trialTime = enr.trialTime || enr.scheduleTime || '08:00';
+        const trialInstructorSlot = {
+          instructorId: enr.trialInstructorId || enr.instructorId || '',
+          instructorName: enr.trialInstructorName || enr.instructorName || '',
+        };
+        if (trialTime !== time || !instructorMatchesSlot(trialInstructorSlot, instructor)) {
+          return;
+        }
+
+        baseStudents.push({
+          id: `slot-${st.id}-${date}-${time.replace(':', '')}-${enrId.slice(-6)}`,
+          studentId: st.id,
+          studentName: st.name,
+          studentPhone: st.phone,
+          studentPhoto: st.photoUrl,
+          enrollmentId: enrId,
+          modalityId: enr.modalityId,
+          modalityName: enr.modalityName,
+          attendanceStatus: 'agendado',
+          isTrial: true,
+          notes: `Aula Experimental (Sem custos): ${enr.modalityName}`,
+        });
+
+        presentEnrollmentKeys.add(`${st.id}::${enrId}`);
+        if (enr.modalityId) {
+          presentModalityKeys.add(`${st.id}::${enr.modalityId}`);
+        }
+        return;
+      }
+
       if (!isDateOnOrAfterStartDate(date, enr.startDate)) return;
       if (isEnrollmentPausedOnDate(enr, date)) return;
 
@@ -221,6 +279,19 @@ export function getProjectedSessionsForDate(params: {
     students.forEach(st => {
       if (st.status !== 'ativo') return;
       getStudentEnrollments(st).forEach(enr => {
+        if (enr.isTrialClass) {
+          if (!enr.trialDate || enr.trialDate !== date) return;
+          if (isEnrollmentPausedOnDate(enr, date)) return;
+          const tTime = enr.trialTime || enr.scheduleTime;
+          const tInstSlot = {
+            instructorId: enr.trialInstructorId || enr.instructorId || '',
+            instructorName: enr.trialInstructorName || enr.instructorName || '',
+          };
+          if (tTime && instructorMatchesSlot(tInstSlot, inst)) {
+            timesSet.add(tTime);
+          }
+          return;
+        }
         if (!isDateOnOrAfterStartDate(date, enr.startDate)) return;
         if (isEnrollmentPausedOnDate(enr, date)) return;
         const slots = getEnrollmentSlots(enr);

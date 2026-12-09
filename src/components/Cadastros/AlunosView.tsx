@@ -27,15 +27,18 @@ import {
   Plus,
   Layers,
   PauseCircle,
-  PlayCircle
+  PlayCircle,
+  Sparkles
 } from 'lucide-react';
-import { Student, Modality, Instructor, Enrollment, EnrollmentScheduleSlot, CompanyData, StudioOperatingConfig } from '../../types/studio';
+import { Student, Modality, Instructor, Enrollment, EnrollmentScheduleSlot, CompanyData, StudioOperatingConfig, ModalityPlanPeriod } from '../../types/studio';
 import { ContratoModal } from '../Modals/ContratoModal';
 import {
   getAvailableSlotsForEnrollment,
   getEffectiveScheduleForInstructor,
   getSlotsForDay,
-  DAY_NAME_TO_NUMBER
+  getAllEnabledSlotsForWeek,
+  DAY_NAME_TO_NUMBER,
+  NUMBER_TO_DAY_NAME
 } from '../../utils/scheduleSlots';
 import { toLocalIsoDate } from '../../utils/agendaProjection';
 import {
@@ -69,6 +72,12 @@ import {
 } from '../../utils/studentEnrollments';
 import { calculateStudioTenure } from '../../utils/studentTenure';
 import { sortModalities } from '../../utils/modalitySort';
+import {
+  getAvailableModalityPlanOptions,
+  getModalityPriceForPlan,
+  getPlanPeriodLabel,
+  getPlanPeriodMonths,
+} from '../../utils/modalityPlans';
 
 const WEEKDAY_ORDER = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
@@ -90,12 +99,18 @@ interface EnrollmentDraft {
   hasRecurringDiscount: boolean;
   recurringDiscountPercent: string;
   recurringDiscountReason: string;
+  planPeriod: ModalityPlanPeriod;
   customMonthlyFee?: number;
+  customFeeInput?: string;
   monthlyPayments?: Enrollment['monthlyPayments'];
   effectivePaidAmount?: number;
   paymentDate?: string;
   discountAmount?: number;
   paymentMethod?: Enrollment['paymentMethod'];
+  isTrialClass: boolean;
+  trialDate: string;
+  trialTime: string;
+  trialInstructorId: string;
 }
 
 interface AlunosViewProps {
@@ -240,6 +255,10 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     );
     const defaultTime = scheduleInfoForDraft.slots[0] || '08:00';
 
+    const defaultPlans = getAvailableModalityPlanOptions(chosenMod);
+    const defaultPlanPeriod: ModalityPlanPeriod = defaultPlans[0]?.key || 'mensal';
+    const defaultFee = getModalityPriceForPlan(chosenMod, defaultPlanPeriod);
+
     return {
       id: `enr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       modalityId: chosenMod?.id || '',
@@ -254,6 +273,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
       hasRecurringDiscount: false,
       recurringDiscountPercent: '5',
       recurringDiscountReason: 'Indicação / Matrícula em Família',
+      planPeriod: defaultPlanPeriod,
+      customMonthlyFee: defaultFee,
+      customFeeInput: defaultFee.toFixed(2),
+      isTrialClass: false,
+      trialDate: toLocalIsoDate(new Date()),
+      trialTime: defaultTime,
+      trialInstructorId: baseInstId,
     };
   };
 
@@ -266,6 +292,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     const hasDisc = Boolean(
       enr.hasRecurringDiscount && (enr.recurringDiscountPercent ?? 0) > 0
     );
+    const trialMode = Boolean(enr.isTrialClass);
+    const fallbackDate =
+      enr.trialDate || enr.startDate || studentCreatedAt || toLocalIsoDate(new Date());
+    const fallbackTime = enr.trialTime || sortedSlots[0]?.time || enr.scheduleTime || '08:00';
+    const fallbackInstId =
+      enr.trialInstructorId || sortedSlots[0]?.instructorId || enr.instructorId || '';
+
     return {
       id: enr.id,
       modalityId: enr.modalityId,
@@ -286,12 +319,18 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
       recurringDiscountPercent: hasDisc ? String(enr.recurringDiscountPercent) : '5',
       recurringDiscountReason:
         enr.recurringDiscountReason || 'Indicação / Matrícula em Família',
+      planPeriod: enr.planPeriod || 'mensal',
       customMonthlyFee: enr.monthlyFee,
+      customFeeInput: (enr.monthlyFee ?? 0).toFixed(2),
       monthlyPayments: enr.monthlyPayments,
       effectivePaidAmount: enr.effectivePaidAmount,
       paymentDate: enr.paymentDate,
       discountAmount: enr.discountAmount,
       paymentMethod: enr.paymentMethod,
+      isTrialClass: trialMode,
+      trialDate: fallbackDate,
+      trialTime: fallbackTime,
+      trialInstructorId: fallbackInstId,
     };
   };
 
@@ -335,12 +374,87 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     return Math.min(31, Math.max(1, parsed));
   };
 
+  const FALLBACK_TRIAL_SLOTS = [
+    '07:00', '08:00', '09:00', '10:00', '11:00', '12:00',
+    '13:00', '14:00', '15:00', '16:00', '17:00', '18:00',
+    '19:00', '20:00', '21:00',
+  ];
+
+  const getTrialScheduleOptions = (trialDate: string, trialInstructorId: string) => {
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(trialDate)
+      ? new Date(trialDate + 'T12:00:00')
+      : new Date();
+    const dayOfWeek = parsed.getDay();
+    const dayName = NUMBER_TO_DAY_NAME[dayOfWeek] || 'Segunda';
+    const effectiveSchedule = getEffectiveScheduleForInstructor(
+      operatingConfig,
+      trialInstructorId
+    );
+    const dayCfg = effectiveSchedule.find((d) => d.dayOfWeek === dayOfWeek);
+    const daySlots = getSlotsForDay(effectiveSchedule, dayOfWeek);
+    const weekFallback = getAllEnabledSlotsForWeek(operatingConfig, trialInstructorId);
+    const slots =
+      daySlots.length > 0
+        ? daySlots
+        : weekFallback.length > 0
+        ? weekFallback
+        : FALLBACK_TRIAL_SLOTS;
+    const isConfiguredDay = Boolean(dayCfg?.enabled && daySlots.length > 0);
+    const windowSummary =
+      isConfiguredDay && dayCfg
+        ? `${dayName}: ${dayCfg.startTime} às ${dayCfg.endTime}`
+        : `${dayName}: horários livres disponíveis`;
+    return { dayName, slots, windowSummary, isConfiguredDay };
+  };
+
+  const toggleDraftTrialMode = (
+    setDraftFn: (updater: (prev: EnrollmentDraft) => EnrollmentDraft) => void,
+    checked: boolean
+  ) => {
+    setDraftFn((prev) => {
+      if (checked) {
+        const tDate = prev.trialDate || prev.startDate || toLocalIsoDate(new Date());
+        const tInstId = prev.trialInstructorId || prev.instructorId || instructors[0]?.id || '';
+        const opts = getTrialScheduleOptions(tDate, tInstId);
+        const tTime =
+          prev.trialTime && opts.slots.includes(prev.trialTime)
+            ? prev.trialTime
+            : prev.scheduleTime && opts.slots.includes(prev.scheduleTime)
+            ? prev.scheduleTime
+            : opts.slots[0] || '08:00';
+        return {
+          ...prev,
+          isTrialClass: true,
+          trialDate: tDate,
+          trialInstructorId: tInstId,
+          trialTime: tTime,
+          hasRecurringDiscount: false,
+          customMonthlyFee: 0,
+          customFeeInput: '0.00',
+        };
+      }
+      const mod = modalities.find((m) => m.id === prev.modalityId);
+      const restoredFee = getModalityPriceForPlan(mod, prev.planPeriod || 'mensal');
+      return {
+        ...prev,
+        isTrialClass: false,
+        customMonthlyFee: restoredFee,
+        customFeeInput: restoredFee.toFixed(2),
+      };
+    });
+  };
+
   const getDraftMonthlyFee = (draft: EnrollmentDraft) => {
+    if (draft.isTrialClass) return 0;
     const chosenMod = modalities.find(m => m.id === draft.modalityId);
-    if (draft.customMonthlyFee !== undefined && draft.customMonthlyFee > 0) {
-      return draft.customMonthlyFee;
+    if (
+      draft.customMonthlyFee !== undefined &&
+      !Number.isNaN(draft.customMonthlyFee) &&
+      draft.customMonthlyFee >= 0
+    ) {
+      return roundCurrency(draft.customMonthlyFee);
     }
-    return chosenMod?.price || 380.0;
+    return getModalityPriceForPlan(chosenMod, draft.planPeriod || 'mensal');
   };
 
   const toggleDraftDay = (
@@ -483,6 +597,57 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
 
   const draftToEnrollment = (draft: EnrollmentDraft, existingEnr?: Enrollment): Enrollment => {
     const chosenMod = modalities.find(m => m.id === draft.modalityId);
+
+    if (draft.isTrialClass) {
+      const tDate = draft.trialDate || draft.startDate || toLocalIsoDate(new Date());
+      const parsedTrial = /^\d{4}-\d{2}-\d{2}$/.test(tDate)
+        ? new Date(tDate + 'T12:00:00')
+        : new Date();
+      const tDayName = NUMBER_TO_DAY_NAME[parsedTrial.getDay()] || 'Segunda';
+      const tInst =
+        instructors.find(i => i.id === (draft.trialInstructorId || draft.instructorId)) ||
+        instructors[0];
+      const opts = getTrialScheduleOptions(tDate, tInst?.id || '');
+      const tTime = draft.trialTime || draft.scheduleTime || opts.slots[0] || '08:00';
+      const singleSlot: EnrollmentScheduleSlot = {
+        day: tDayName,
+        time: tTime,
+        instructorId: tInst?.id || '',
+        instructorName: tInst?.name || 'A definir',
+      };
+      const trialEnr: Enrollment = {
+        ...(existingEnr || {}),
+        id: draft.id || existingEnr?.id || `enr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        modalityId: chosenMod?.id || existingEnr?.modalityId || 'mod-1',
+        modalityName: chosenMod?.name || existingEnr?.modalityName || 'Pilates em Aparelhos',
+        daysPerWeek: 1,
+        scheduleDays: [tDayName],
+        scheduleTime: tTime,
+        scheduleSlots: [singleSlot],
+        instructorId: tInst?.id || '',
+        instructorName: tInst?.name || 'A definir',
+        monthlyFee: 0,
+        hasRecurringDiscount: false,
+        recurringDiscountPercent: 0,
+        dueDay: parsedTrial.getDate(),
+        paymentStatus: 'em_dia',
+        startDate: tDate,
+        isTrialClass: true,
+        trialDate: tDate,
+        trialTime: tTime,
+        trialInstructorId: tInst?.id || '',
+        trialInstructorName: tInst?.name || 'A definir',
+        effectivePaidAmount: 0,
+        discountAmount: 0,
+      };
+      delete trialEnr.planPeriod;
+      delete trialEnr.recurringDiscountReason;
+      delete trialEnr.paymentDate;
+      delete trialEnr.paymentMethod;
+      delete trialEnr.monthlyPayments;
+      return trialEnr;
+    }
+
     const chosenInst = instructors.find(i => i.id === draft.instructorId) || instructors[0];
     const parsedDueDay = parseDraftDueDay(draft.dueDayInput);
     const effectiveStart = draft.startDate || toLocalIsoDate(new Date());
@@ -527,6 +692,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
     const isPaid = normalizedStatus === 'em_dia';
     const unchangedPricing =
       existingEnr &&
+      !existingEnr.isTrialClass &&
       roundCurrency(existingEnr.monthlyFee) === roundCurrency(monthlyFeeVal) &&
       Boolean(existingEnr.hasRecurringDiscount) === hasValidDiscount &&
       Number(existingEnr.recurringDiscountPercent ?? 0) === (hasValidDiscount ? parsedDiscountPct : 0);
@@ -560,7 +726,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         : {}),
     };
 
-    return {
+    const regularEnr: Enrollment = {
       ...(existingEnr || {}),
       id: draft.id || existingEnr?.id || `enr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       modalityId: chosenMod?.id || existingEnr?.modalityId || 'mod-1',
@@ -572,6 +738,7 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
       instructorId: primarySlot?.instructorId || chosenInst?.id || '',
       instructorName: combinedInstructorName,
       monthlyFee: monthlyFeeVal,
+      ...(chosenMod?.billingType === 'mensalidade' ? { planPeriod: draft.planPeriod || 'mensal' } : {}),
       hasRecurringDiscount: hasValidDiscount,
       recurringDiscountPercent: hasValidDiscount ? parsedDiscountPct : 0,
       recurringDiscountReason:
@@ -586,7 +753,13 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
       discountAmount: resolvedDiscountAmount,
       paymentMethod: resolvedPaymentMethod,
       monthlyPayments: nextMonthlyPayments,
+      isTrialClass: false,
     };
+    delete regularEnr.trialDate;
+    delete regularEnr.trialTime;
+    delete regularEnr.trialInstructorId;
+    delete regularEnr.trialInstructorName;
+    return regularEnr;
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -882,7 +1055,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
         matchesPayment = false;
       } else {
         const billing = getStudentEffectiveBillingStatus(s);
-        if (billing.allPaused || billing.unpausedCount === 0) {
+        if (
+          billing.allPaused ||
+          billing.unpausedCount === 0 ||
+          billing.allTrial ||
+          billing.billableCount === 0
+        ) {
           matchesPayment = false;
         } else if (paymentFilter === 'em_dia') matchesPayment = billing.status === 'pago';
         else if (paymentFilter === 'pendente') matchesPayment = billing.status === 'a_vencer';
@@ -1112,13 +1290,14 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
               const billingSummary =
                 studentEnrollments.length > 0 ? getStudentEffectiveBillingStatus(student) : null;
               const isAllPaused = Boolean(billingSummary?.allPaused);
+              const isAllTrial = Boolean(billingSummary?.allTrial);
               const hasActivePauseToday = Boolean((billingSummary?.pausedCount ?? 0) > 0);
               const hasFuturePauseOnly = Boolean(
                 !hasActivePauseToday && (billingSummary?.scheduledPauseCount ?? 0) > 0
               );
               const hasAnyPause = hasActivePauseToday || hasFuturePauseOnly;
-              const isOverdue = !isAllPaused && billingSummary?.status === 'vencido';
-              const isUpcoming = !isAllPaused && billingSummary?.status === 'a_vencer';
+              const isOverdue = !isAllPaused && !isAllTrial && billingSummary?.status === 'vencido';
+              const isUpcoming = !isAllPaused && !isAllTrial && billingSummary?.status === 'a_vencer';
               const earliestStart = getEarliestEnrollmentStartDate(student);
               const tenure = earliestStart ? calculateStudioTenure(earliestStart) : null;
 
@@ -1185,6 +1364,15 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               Sem cobrança
                             </div>
                           </>
+                        ) : isAllTrial ? (
+                          <>
+                            <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-violet-100 text-violet-900 border border-violet-200">
+                              Experimental
+                            </span>
+                            <div className="text-[10px] text-violet-800 font-semibold mt-0.5">
+                              Sem custos
+                            </div>
+                          </>
                         ) : (
                           <>
                             <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -1195,11 +1383,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                 : 'bg-emerald-100 text-emerald-800'
                             }`}>
                               {billingSummary.isPartiallyPaid
-                                ? `Parcial (${billingSummary.paidCount}/${billingSummary.unpausedCount})`
+                                ? `Parcial (${billingSummary.paidCount}/${billingSummary.billableCount})`
                                 : isOverdue
                                 ? 'Vencida'
-                                : isUpcoming && billingSummary.unpausedCount === 1
-                                ? `Dia ${billingSummary.evaluations.find(e => !e.isPaused)?.enrollment.dueDay ?? studentEnrollments[0].dueDay}`
+                                : isUpcoming && billingSummary.billableCount === 1
+                                ? `Dia ${billingSummary.evaluations.find(e => !e.isPaused && !e.isTrial)?.enrollment.dueDay ?? studentEnrollments[0].dueDay}`
                                 : isUpcoming
                                 ? 'A Vencer'
                                 : 'Pago'}
@@ -1231,11 +1419,24 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               className={studentEnrollments.length > 1 ? 'pb-1 border-b border-zinc-200/70 last:border-b-0 last:pb-0' : ''}
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-zinc-900">{enr.modalityName}</span>
+                                <span className="font-semibold text-zinc-900 flex items-center gap-1 flex-wrap">
+                                  <span>{enr.modalityName}</span>
+                                  {enr.isTrialClass && (
+                                    <span className="px-1.5 py-0.2 rounded bg-violet-100 text-violet-900 border border-violet-200 text-[9.5px] font-bold">
+                                      Experimental
+                                    </span>
+                                  )}
+                                </span>
                                 {canViewFinancialInfo && (
-                                  <span className="font-mono font-semibold text-teal-800 text-[10px]">
-                                    R$ {getEnrollmentDiscountedFee(enr).toFixed(2)}
-                                  </span>
+                                  enr.isTrialClass ? (
+                                    <span className="font-semibold text-violet-800 text-[10px]">
+                                      Sem custos
+                                    </span>
+                                  ) : (
+                                    <span className="font-mono font-semibold text-teal-800 text-[10px]">
+                                      R$ {getEnrollmentDiscountedFee(enr).toFixed(2)}
+                                    </span>
+                                  )
                                 )}
                               </div>
                               <span className="text-zinc-600 block">
@@ -1425,13 +1626,14 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                     const billingSummary =
                       studentEnrollments.length > 0 ? getStudentEffectiveBillingStatus(student) : null;
                     const isAllPaused = Boolean(billingSummary?.allPaused);
+                    const isAllTrial = Boolean(billingSummary?.allTrial);
                     const hasActivePauseToday = Boolean((billingSummary?.pausedCount ?? 0) > 0);
                     const hasFuturePauseOnly = Boolean(
                       !hasActivePauseToday && (billingSummary?.scheduledPauseCount ?? 0) > 0
                     );
                     const hasAnyPause = hasActivePauseToday || hasFuturePauseOnly;
-                    const isOverdue = !isAllPaused && billingSummary?.status === 'vencido';
-                    const isUpcoming = !isAllPaused && billingSummary?.status === 'a_vencer';
+                    const isOverdue = !isAllPaused && !isAllTrial && billingSummary?.status === 'vencido';
+                    const isUpcoming = !isAllPaused && !isAllTrial && billingSummary?.status === 'a_vencer';
                     const earliestStart = getEarliestEnrollmentStartDate(student);
 
                     return (
@@ -1541,12 +1743,25 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                   key={enr.id || idx}
                                   className={studentEnrollments.length > 1 ? 'pb-1 border-b border-zinc-100 last:border-b-0 last:pb-0' : ''}
                                 >
-                                  <span
-                                    className="font-semibold text-zinc-900 block leading-snug break-words text-[11px]"
-                                    title={enr.modalityName}
-                                  >
-                                    {enr.modalityName}
-                                  </span>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span
+                                      className="font-semibold text-zinc-900 leading-snug break-words text-[11px]"
+                                      title={enr.modalityName}
+                                    >
+                                      {enr.modalityName}
+                                    </span>
+                                    {enr.isTrialClass ? (
+                                      <span className="px-1.5 py-0.2 rounded bg-violet-100 border border-violet-200 text-violet-900 text-[9.5px] font-bold">
+                                        Aula Experimental
+                                      </span>
+                                    ) : (
+                                      enr.planPeriod && enr.planPeriod !== 'mensal' && (
+                                        <span className="px-1.5 py-0.2 rounded bg-teal-50 border border-teal-200 text-teal-800 text-[9.5px] font-bold">
+                                          {getPlanPeriodLabel(enr.planPeriod)}
+                                        </span>
+                                      )
+                                    )}
+                                  </div>
                                   {hasDistinctSlotTimesOrInstructors(enr) ? (
                                     <div className="flex flex-wrap gap-1 mt-0.5">
                                       {getEnrollmentSlots(enr).map((sl) => (
@@ -1659,6 +1874,18 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                     Base: R$ {billingSummary.discountedTotal.toFixed(2)}
                                   </div>
                                 </div>
+                              ) : isAllTrial ? (
+                                <div>
+                                  <span className="inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-tight bg-violet-100 text-violet-900 border border-violet-200">
+                                    Aula Experimental
+                                  </span>
+                                  <div className="text-[10px] font-semibold text-violet-800 mt-0.5">
+                                    Sem custos
+                                  </div>
+                                  <div className="text-[9.5px] font-mono text-zinc-400 mt-0.5">
+                                    R$ 0,00
+                                  </div>
+                                </div>
                               ) : (
                                 <div>
                                   <span className={`inline-block px-1.5 py-0.5 rounded text-[9.5px] font-bold leading-tight ${
@@ -1669,11 +1896,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                       : 'bg-emerald-100 text-emerald-800'
                                   }`}>
                                     {billingSummary.isPartiallyPaid
-                                      ? `Parcial (${billingSummary.paidCount}/${billingSummary.unpausedCount})`
+                                      ? `Parcial (${billingSummary.paidCount}/${billingSummary.billableCount})`
                                       : isOverdue
                                       ? 'Vencida'
-                                      : isUpcoming && billingSummary.unpausedCount === 1
-                                      ? `Dia ${billingSummary.evaluations.find(e => !e.isPaused)?.enrollment.dueDay ?? studentEnrollments[0].dueDay}`
+                                      : isUpcoming && billingSummary.billableCount === 1
+                                      ? `Dia ${billingSummary.evaluations.find(e => !e.isPaused && !e.isTrial)?.enrollment.dueDay ?? studentEnrollments[0].dueDay}`
                                       : isUpcoming
                                       ? 'A Vencer'
                                       : 'Em Dia'}
@@ -1687,10 +1914,10 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                         <span className="line-through font-mono text-zinc-400">
                                           R$ {billingSummary.originalTotal.toFixed(2)}
                                         </span>
-                                        {billingSummary.unpausedCount === 1 && (
+                                        {billingSummary.billableCount === 1 && (
                                           <span className="px-1 rounded bg-amber-100 text-amber-800 font-bold">
                                             -{getEnrollmentRecurringDiscountPercent(
-                                              billingSummary.evaluations.find(e => !e.isPaused)?.enrollment ?? studentEnrollments[0]
+                                              billingSummary.evaluations.find(e => !e.isPaused && !e.isTrial)?.enrollment ?? studentEnrollments[0]
                                             )}%
                                           </span>
                                         )}
@@ -1706,7 +1933,12 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                                       +{billingSummary.pausedCount} pausada
                                     </div>
                                   )}
-                                  {studentEnrollments.length > 1 && billingSummary.pausedCount === 0 && (
+                                  {billingSummary.trialCount > 0 && (
+                                    <div className="text-[9px] text-violet-700 font-semibold mt-0.5 leading-tight">
+                                      +{billingSummary.trialCount} experimental
+                                    </div>
+                                  )}
+                                  {studentEnrollments.length > 1 && billingSummary.pausedCount === 0 && billingSummary.trialCount === 0 && (
                                     <div className="text-[9px] text-zinc-500 font-mono mt-0.5 leading-tight">
                                       ({studentEnrollments.map(e => `R$${getEnrollmentDiscountedFee(e).toFixed(0)}`).join(' + ')})
                                     </div>
@@ -2176,14 +2408,26 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               <span>
                                 #{idx + 1} {mod?.name || 'Modalidade'}
                               </span>
-                              {canViewFinancialInfo && (
+                              {draft.isTrialClass ? (
                                 <span
-                                  className={`font-mono text-[10px] px-1 rounded ${
-                                    isSelectedTab ? 'bg-teal-800 text-teal-100' : 'bg-zinc-100 text-zinc-700'
+                                  className={`text-[10px] px-1.5 rounded font-bold ${
+                                    isSelectedTab
+                                      ? 'bg-violet-500 text-white'
+                                      : 'bg-violet-100 text-violet-800'
                                   }`}
                                 >
-                                  R$ {draftFinalFee.toFixed(0)}
+                                  Exp. · R$ 0
                                 </span>
+                              ) : (
+                                canViewFinancialInfo && (
+                                  <span
+                                    className={`font-mono text-[10px] px-1 rounded ${
+                                      isSelectedTab ? 'bg-teal-800 text-teal-100' : 'bg-zinc-100 text-zinc-700'
+                                    }`}
+                                  >
+                                    R$ {draftFinalFee.toFixed(0)}
+                                  </span>
+                                )
                               )}
                               {enrollmentDrafts.length > 1 && (
                                 <button
@@ -2216,6 +2460,9 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               {enrollmentDrafts
                                 .map((d) => {
                                   const m = modalities.find(mod => mod.id === d.modalityId);
+                                  if (d.isTrialClass) {
+                                    return `${m?.name || 'Modalidade'}: Aula Experimental (Sem custos)`;
+                                  }
                                   const base = getDraftMonthlyFee(d);
                                   const pct = d.hasRecurringDiscount
                                     ? Math.min(100, Math.max(0, parseFloat(d.recurringDiscountPercent.replace(',', '.')) || 0))
@@ -2240,6 +2487,165 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                       )}
 
                       <div className="p-4 rounded-xl bg-teal-50/40 border border-teal-200/60 space-y-3">
+                        {/* Flag de Aula Experimental */}
+                        <div className={`p-3 rounded-xl border transition-colors ${
+                          activeDraft.isTrialClass
+                            ? 'bg-violet-50 border-violet-300'
+                            : 'bg-white border-zinc-200/80'
+                        }`}>
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={activeDraft.isTrialClass}
+                                onChange={(e) => toggleDraftTrialMode(updateActiveDraft, e.target.checked)}
+                                className="w-4 h-4 accent-violet-600 rounded"
+                              />
+                              <span className="font-bold text-zinc-900 flex items-center gap-1.5">
+                                <Sparkles className="w-4 h-4 text-violet-600" />
+                                <span>Aula Experimental (Sem custos)</span>
+                              </span>
+                            </label>
+                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border self-start sm:self-center ${
+                              activeDraft.isTrialClass
+                                ? 'bg-violet-600 text-white border-violet-600'
+                                : 'bg-zinc-100 text-zinc-600 border-zinc-200'
+                            }`}>
+                              {activeDraft.isTrialClass ? 'Sem cobrança · R$ 0,00' : 'Opcional para aula experimental avulsa'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {activeDraft.isTrialClass ? (() => {
+                          const trialInstId = activeDraft.trialInstructorId || activeDraft.instructorId || instructors[0]?.id || '';
+                          const trialDateVal = activeDraft.trialDate || toLocalIsoDate(new Date());
+                          const trialOpts = getTrialScheduleOptions(trialDateVal, trialInstId);
+                          const effectiveTrialTime = activeDraft.trialTime || trialOpts.slots[0] || '08:00';
+
+                          return (
+                            <div className="space-y-3">
+                              <div>
+                                <label className="text-zinc-700 font-semibold block mb-1">
+                                  Modalidade da Aula Experimental *
+                                </label>
+                                <select
+                                  value={activeDraft.modalityId}
+                                  onChange={(e) => {
+                                    const modId = e.target.value;
+                                    updateActiveDraft((prev) => ({
+                                      ...prev,
+                                      modalityId: modId,
+                                      customMonthlyFee: 0,
+                                      customFeeInput: '0.00',
+                                    }));
+                                  }}
+                                  className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:outline-none focus:ring-1 focus:ring-violet-600"
+                                >
+                                  {sortModalities(modalities, 'type_alpha').map((mod) => (
+                                    <option key={mod.id} value={mod.id}>
+                                      {mod.name} (Aula Experimental · Sem custos)
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div className="p-3.5 rounded-xl bg-white border border-violet-200 space-y-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-bold text-violet-950 flex items-center gap-1.5 text-xs">
+                                    <Calendar className="w-4 h-4 text-violet-600" />
+                                    <span>Agendamento da Aula Experimental</span>
+                                  </span>
+                                  <span className="text-[10.5px] font-semibold text-violet-800 bg-violet-50 border border-violet-200 px-2 py-0.5 rounded">
+                                    {trialOpts.dayName} · Sem custos (R$ 0,00)
+                                  </span>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                                  <div>
+                                    <label className="text-zinc-700 font-semibold block mb-1">
+                                      Data da Aula Experimental *
+                                    </label>
+                                    <input
+                                      type="date"
+                                      required
+                                      value={trialDateVal}
+                                      onChange={(e) => {
+                                        const nextDate = e.target.value;
+                                        const nextOpts = getTrialScheduleOptions(nextDate, trialInstId);
+                                        updateActiveDraft((prev) => ({
+                                          ...prev,
+                                          trialDate: nextDate,
+                                          trialTime: nextOpts.slots.includes(prev.trialTime)
+                                            ? prev.trialTime
+                                            : nextOpts.slots[0] || prev.trialTime || '08:00',
+                                        }));
+                                      }}
+                                      className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono focus:bg-white focus:outline-none focus:ring-1 focus:ring-violet-600"
+                                    />
+                                  </div>
+
+                                  <div>
+                                    <label className="text-zinc-700 font-semibold block mb-1">
+                                      Horário *
+                                    </label>
+                                    <select
+                                      value={effectiveTrialTime}
+                                      onChange={(e) =>
+                                        updateActiveDraft((prev) => ({
+                                          ...prev,
+                                          trialTime: e.target.value,
+                                        }))
+                                      }
+                                      className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono focus:bg-white focus:outline-none focus:ring-1 focus:ring-violet-600"
+                                    >
+                                      {effectiveTrialTime && !trialOpts.slots.includes(effectiveTrialTime) && (
+                                        <option value={effectiveTrialTime}>{effectiveTrialTime}</option>
+                                      )}
+                                      {trialOpts.slots.map((t) => (
+                                        <option key={t} value={t}>{t}</option>
+                                      ))}
+                                    </select>
+                                    <span className="text-[10px] text-violet-700 block mt-1 leading-tight">
+                                      {trialOpts.windowSummary}
+                                    </span>
+                                  </div>
+
+                                  <div>
+                                    <label className="text-zinc-700 font-semibold block mb-1">
+                                      Professor da Aula Experimental *
+                                    </label>
+                                    <select
+                                      value={trialInstId}
+                                      onChange={(e) => {
+                                        const nextInstId = e.target.value;
+                                        const nextOpts = getTrialScheduleOptions(trialDateVal, nextInstId);
+                                        updateActiveDraft((prev) => ({
+                                          ...prev,
+                                          trialInstructorId: nextInstId,
+                                          trialTime: nextOpts.slots.includes(prev.trialTime)
+                                            ? prev.trialTime
+                                            : nextOpts.slots[0] || prev.trialTime || '08:00',
+                                        }));
+                                      }}
+                                      className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:bg-white focus:outline-none focus:ring-1 focus:ring-violet-600"
+                                    >
+                                      {instructors.map((inst) => (
+                                        <option key={inst.id} value={inst.id}>
+                                          {inst.name} ({inst.councilNumber})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
+
+                                <p className="text-[10.5px] text-violet-900 bg-violet-50/70 border border-violet-200/70 rounded-lg px-2.5 py-2 leading-relaxed">
+                                  Agendamento pontual em <strong>3. Agenda</strong> para <strong>{formatIsoDateBr(trialDateVal)}</strong> às <strong>{effectiveTrialTime}</strong>, totalmente isento de cobranças financeiras (Contas a Receber, DRE e Comissões = R$ 0,00).
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })() : (
+                        <>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
                             <label className="text-zinc-700 font-semibold block mb-1">
@@ -2250,13 +2656,22 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                               onChange={(e) => {
                                 const modId = e.target.value;
                                 const mod = modalities.find(m => m.id === modId);
-                                updateActiveDraft((prev) => ({
-                                  ...prev,
-                                  modalityId: modId,
-                                  daysPerWeek:
-                                    mod && mod.daysPerWeek > 0 ? mod.daysPerWeek : prev.daysPerWeek,
-                                  customMonthlyFee: mod?.price,
-                                }));
+                                const availPlans = getAvailableModalityPlanOptions(mod);
+                                updateActiveDraft((prev) => {
+                                  const keepPlan = availPlans.some((p) => p.key === prev.planPeriod)
+                                    ? prev.planPeriod
+                                    : availPlans[0]?.key || 'mensal';
+                                  const nextFee = getModalityPriceForPlan(mod, keepPlan);
+                                  return {
+                                    ...prev,
+                                    modalityId: modId,
+                                    daysPerWeek:
+                                      mod && mod.daysPerWeek > 0 ? mod.daysPerWeek : prev.daysPerWeek,
+                                    planPeriod: keepPlan,
+                                    customMonthlyFee: nextFee,
+                                    customFeeInput: nextFee.toFixed(2),
+                                  };
+                                });
                               }}
                               className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium focus:outline-none focus:ring-1 focus:ring-teal-600"
                             >
@@ -2290,6 +2705,134 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             </select>
                           </div>
                         </div>
+
+                        {/* Escolha de Plano (Mensal, Trimestral, Semestral, Anual) + Edição de Valor */}
+                        {(() => {
+                          const selectedMod = modalities.find((m) => m.id === activeDraft.modalityId);
+                          if (!selectedMod || selectedMod.billingType !== 'mensalidade') return null;
+                          const planOptions = getAvailableModalityPlanOptions(
+                            selectedMod,
+                            activeDraft.planPeriod
+                          );
+                          const currentPlan = activeDraft.planPeriod || 'mensal';
+                          const currentMonths = getPlanPeriodMonths(currentPlan);
+                          const currentFee = getDraftMonthlyFee(activeDraft);
+                          const tablePriceForPlan = getModalityPriceForPlan(selectedMod, currentPlan);
+
+                          return (
+                            <div className="p-3 rounded-xl bg-white border border-teal-200/80 space-y-2.5">
+                              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                                <label className="text-zinc-800 font-bold text-[11px]">
+                                  Plano Contratado pelo Aluno (Periodicidade)
+                                </label>
+                                {canViewFinancialInfo && currentMonths > 1 && (
+                                  <span className="text-[10.5px] font-semibold text-teal-800">
+                                    Ciclo de {currentMonths} meses · Total: R$ {(currentFee * currentMonths).toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className={`grid grid-cols-1 ${canViewFinancialInfo ? 'sm:grid-cols-12' : ''} gap-3 items-start`}>
+                                <div className={canViewFinancialInfo ? 'sm:col-span-8' : ''}>
+                                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                                    {planOptions.map((opt) => {
+                                      const isSelectedPlan = currentPlan === opt.key;
+                                      return (
+                                        <button
+                                          key={opt.key}
+                                          type="button"
+                                          onClick={() =>
+                                            updateActiveDraft((prev) => ({
+                                              ...prev,
+                                              planPeriod: opt.key,
+                                              customMonthlyFee: opt.monthlyPrice,
+                                              customFeeInput: opt.monthlyPrice.toFixed(2),
+                                            }))
+                                          }
+                                          className={`p-2 rounded-lg border text-left transition-all ${
+                                            isSelectedPlan
+                                              ? 'bg-teal-700 text-white border-teal-700 shadow-2xs'
+                                              : 'bg-zinc-50 text-zinc-700 border-zinc-200 hover:bg-teal-50/50 hover:border-teal-300'
+                                          }`}
+                                        >
+                                          <span className="font-bold text-[11px] block leading-tight">
+                                            {opt.label}
+                                          </span>
+                                          {canViewFinancialInfo && (
+                                            <span
+                                              className={`font-mono text-[10px] block mt-0.5 ${
+                                                isSelectedPlan ? 'text-teal-100' : 'text-zinc-500'
+                                              }`}
+                                            >
+                                              R$ {opt.monthlyPrice.toFixed(2)}/mês
+                                            </span>
+                                          )}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {canViewFinancialInfo && (
+                                  <div className="sm:col-span-4">
+                                    <label className="text-zinc-700 font-semibold block mb-1 text-[11px]">
+                                      Valor do Plano {getPlanPeriodLabel(currentPlan)} (R$/mês)
+                                    </label>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        value={
+                                          activeDraft.customFeeInput !== undefined
+                                            ? activeDraft.customFeeInput
+                                            : currentFee.toFixed(2)
+                                        }
+                                        onChange={(e) => {
+                                          const raw = e.target.value;
+                                          const parsed = parseFloat(raw.replace(',', '.'));
+                                          updateActiveDraft((prev) => ({
+                                            ...prev,
+                                            customFeeInput: raw,
+                                            customMonthlyFee:
+                                              !Number.isNaN(parsed) && parsed >= 0
+                                                ? roundCurrency(parsed)
+                                                : 0,
+                                          }));
+                                        }}
+                                        onBlur={() => {
+                                          const fee = getDraftMonthlyFee(activeDraft);
+                                          updateActiveDraft((prev) => ({
+                                            ...prev,
+                                            customMonthlyFee: fee,
+                                            customFeeInput: fee.toFixed(2),
+                                          }));
+                                        }}
+                                        className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 text-zinc-900 font-mono font-bold focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                                      />
+                                      {Math.abs(currentFee - tablePriceForPlan) > 0.01 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            updateActiveDraft((prev) => ({
+                                              ...prev,
+                                              customMonthlyFee: tablePriceForPlan,
+                                              customFeeInput: tablePriceForPlan.toFixed(2),
+                                            }))
+                                          }
+                                          title={`Restaurar valor padrão (R$ ${tablePriceForPlan.toFixed(2)})`}
+                                          className="px-2 py-1.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-zinc-700 text-[10px] font-semibold shrink-0"
+                                        >
+                                          Padrão
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
 
                         {/* Dias na semana */}
                         <div>
@@ -2805,6 +3348,8 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                             })()}
                           </div>
                         )}
+                        </>
+                        )}
                       </div>
                     </div>
                   );
@@ -3035,32 +3580,284 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
               )}
 
               <div className="space-y-3">
+                {/* Flag de Aula Experimental */}
+                <div className={`p-3 rounded-xl border transition-colors ${
+                  quickDraft.isTrialClass
+                    ? 'bg-violet-50 border-violet-300'
+                    : 'bg-zinc-50 border-zinc-200'
+                }`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={quickDraft.isTrialClass}
+                        onChange={(e) => toggleDraftTrialMode(setQuickDraft, e.target.checked)}
+                        className="w-4 h-4 accent-violet-600 rounded"
+                      />
+                      <span className="font-bold text-zinc-900 flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-violet-600" />
+                        <span>Aula Experimental (Sem custos)</span>
+                      </span>
+                    </label>
+                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                      quickDraft.isTrialClass
+                        ? 'bg-violet-600 text-white border-violet-600'
+                        : 'bg-white text-zinc-600 border-zinc-200'
+                    }`}>
+                      {quickDraft.isTrialClass ? 'R$ 0,00' : 'Opcional'}
+                    </span>
+                  </div>
+                </div>
+
                 <div>
-                  <label className="text-zinc-700 font-semibold block mb-1">Nova Modalidade</label>
+                  <label className="text-zinc-700 font-semibold block mb-1">
+                    {quickDraft.isTrialClass ? 'Modalidade da Aula Experimental' : 'Nova Modalidade'}
+                  </label>
                   <select
                     value={quickDraft.modalityId}
                     onChange={(e) => {
                       const modId = e.target.value;
                       const mod = modalities.find(m => m.id === modId);
-                      setQuickDraft(prev => ({
-                        ...prev,
-                        modalityId: modId,
-                        daysPerWeek:
-                          mod && mod.daysPerWeek > 0 ? mod.daysPerWeek : prev.daysPerWeek,
-                        customMonthlyFee: mod?.price,
-                      }));
+                      const availPlans = getAvailableModalityPlanOptions(mod);
+                      setQuickDraft(prev => {
+                        const keepPlan = availPlans.some((p) => p.key === prev.planPeriod)
+                          ? prev.planPeriod
+                          : availPlans[0]?.key || 'mensal';
+                        const nextFee = prev.isTrialClass ? 0 : getModalityPriceForPlan(mod, keepPlan);
+                        return {
+                          ...prev,
+                          modalityId: modId,
+                          daysPerWeek:
+                            mod && mod.daysPerWeek > 0 ? mod.daysPerWeek : prev.daysPerWeek,
+                          planPeriod: keepPlan,
+                          customMonthlyFee: nextFee,
+                          customFeeInput: nextFee.toFixed(2),
+                        };
+                      });
                     }}
                     className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900"
                   >
                     {sortModalities(modalities, 'type_alpha').map(m => (
                       <option key={m.id} value={m.id}>
                         {m.name}
-                        {canViewFinancialInfo ? ` - R$ ${m.price.toFixed(2)}` : ''}{' '}
-                        {m.billingType === 'pacote' ? `(Pacote: ${m.packageClasses || 10} aulas)` : ''}
+                        {quickDraft.isTrialClass
+                          ? ' (Aula Experimental · Sem custos)'
+                          : canViewFinancialInfo
+                          ? ` - R$ ${m.price.toFixed(2)}`
+                          : ''}{' '}
+                        {!quickDraft.isTrialClass && m.billingType === 'pacote'
+                          ? `(Pacote: ${m.packageClasses || 10} aulas)`
+                          : ''}
                       </option>
                     ))}
                   </select>
                 </div>
+
+                {quickDraft.isTrialClass ? (() => {
+                  const quickTrialInstId =
+                    quickDraft.trialInstructorId || quickDraft.instructorId || instructors[0]?.id || '';
+                  const quickTrialDateVal = quickDraft.trialDate || toLocalIsoDate(new Date());
+                  const quickTrialOpts = getTrialScheduleOptions(quickTrialDateVal, quickTrialInstId);
+                  const quickEffectiveTrialTime =
+                    quickDraft.trialTime || quickTrialOpts.slots[0] || '08:00';
+
+                  return (
+                    <div className="p-3.5 rounded-xl bg-violet-50/70 border border-violet-200 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-violet-950 flex items-center gap-1.5 text-[11px]">
+                          <Calendar className="w-3.5 h-3.5 text-violet-600" />
+                          <span>Agenda da Aula Experimental ({quickTrialOpts.dayName})</span>
+                        </span>
+                        <span className="text-[10px] font-bold text-violet-800 bg-white border border-violet-200 px-2 py-0.5 rounded">
+                          Sem custos · R$ 0,00
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="text-zinc-700 font-semibold block mb-1">
+                            Data da Aula Experimental *
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={quickTrialDateVal}
+                            onChange={(e) => {
+                              const nextDate = e.target.value;
+                              const nextOpts = getTrialScheduleOptions(nextDate, quickTrialInstId);
+                              setQuickDraft((prev) => ({
+                                ...prev,
+                                trialDate: nextDate,
+                                trialTime: nextOpts.slots.includes(prev.trialTime)
+                                  ? prev.trialTime
+                                  : nextOpts.slots[0] || prev.trialTime || '08:00',
+                              }));
+                            }}
+                            className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-zinc-700 font-semibold block mb-1">
+                            Horário *
+                          </label>
+                          <select
+                            value={quickEffectiveTrialTime}
+                            onChange={(e) =>
+                              setQuickDraft((prev) => ({
+                                ...prev,
+                                trialTime: e.target.value,
+                              }))
+                            }
+                            className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-mono"
+                          >
+                            {quickEffectiveTrialTime && !quickTrialOpts.slots.includes(quickEffectiveTrialTime) && (
+                              <option value={quickEffectiveTrialTime}>{quickEffectiveTrialTime}</option>
+                            )}
+                            {quickTrialOpts.slots.map((t) => (
+                              <option key={t} value={t}>{t}</option>
+                            ))}
+                          </select>
+                          <span className="text-[10px] text-violet-800 block mt-0.5 leading-tight">
+                            {quickTrialOpts.windowSummary}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-zinc-700 font-semibold block mb-1">
+                          Professor da Aula Experimental *
+                        </label>
+                        <select
+                          value={quickTrialInstId}
+                          onChange={(e) => {
+                            const nextInstId = e.target.value;
+                            const nextOpts = getTrialScheduleOptions(quickTrialDateVal, nextInstId);
+                            setQuickDraft((prev) => ({
+                              ...prev,
+                              trialInstructorId: nextInstId,
+                              trialTime: nextOpts.slots.includes(prev.trialTime)
+                                ? prev.trialTime
+                                : nextOpts.slots[0] || prev.trialTime || '08:00',
+                            }));
+                          }}
+                          className="w-full bg-white border border-zinc-200 rounded-lg p-2 text-zinc-900 font-medium"
+                        >
+                          {instructors.map((i) => (
+                            <option key={i.id} value={i.id}>
+                              {i.name} ({i.councilNumber})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <p className="text-[10px] text-violet-900 leading-relaxed">
+                        Será agendada pontualmente em <strong>3. Agenda</strong> para <strong>{formatIsoDateBr(quickTrialDateVal)}</strong> às <strong>{quickEffectiveTrialTime}</strong>, sem gerar cobrança financeira.
+                      </p>
+                    </div>
+                  );
+                })() : (
+                <>
+                {/* Plano & Edição de Valor (Modal Rápido + Matrícula) */}
+                {(() => {
+                  const selectedMod = modalities.find((m) => m.id === quickDraft.modalityId);
+                  if (!selectedMod || selectedMod.billingType !== 'mensalidade') return null;
+                  const planOptions = getAvailableModalityPlanOptions(
+                    selectedMod,
+                    quickDraft.planPeriod
+                  );
+                  const currentPlan = quickDraft.planPeriod || 'mensal';
+                  const currentMonths = getPlanPeriodMonths(currentPlan);
+                  const currentFee = getDraftMonthlyFee(quickDraft);
+
+                  return (
+                    <div className="p-3 rounded-xl bg-teal-50/50 border border-teal-200/80 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-zinc-800 font-bold text-[11px]">
+                          Plano Escolhido
+                        </label>
+                        {canViewFinancialInfo && currentMonths > 1 && (
+                          <span className="text-[10px] font-semibold text-teal-800">
+                            {currentMonths} meses · Total R$ {(currentFee * currentMonths).toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        {planOptions.map((opt) => {
+                          const isSelectedPlan = currentPlan === opt.key;
+                          return (
+                            <button
+                              key={opt.key}
+                              type="button"
+                              onClick={() =>
+                                setQuickDraft((prev) => ({
+                                  ...prev,
+                                  planPeriod: opt.key,
+                                  customMonthlyFee: opt.monthlyPrice,
+                                  customFeeInput: opt.monthlyPrice.toFixed(2),
+                                }))
+                              }
+                              className={`p-1.5 rounded-lg border text-left transition-all ${
+                                isSelectedPlan
+                                  ? 'bg-teal-700 text-white border-teal-700'
+                                  : 'bg-white text-zinc-700 border-zinc-200 hover:border-teal-300'
+                              }`}
+                            >
+                              <span className="font-bold text-[10.5px] block">{opt.label}</span>
+                              {canViewFinancialInfo && (
+                                <span
+                                  className={`font-mono text-[9.5px] block ${
+                                    isSelectedPlan ? 'text-teal-100' : 'text-zinc-500'
+                                  }`}
+                                >
+                                  R$ {opt.monthlyPrice.toFixed(2)}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {canViewFinancialInfo && (
+                        <div>
+                          <label className="text-zinc-700 font-semibold block mb-1 text-[10.5px]">
+                            Valor do Plano {getPlanPeriodLabel(currentPlan)} (R$/mês)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={
+                              quickDraft.customFeeInput !== undefined
+                                ? quickDraft.customFeeInput
+                                : currentFee.toFixed(2)
+                            }
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const parsed = parseFloat(raw.replace(',', '.'));
+                              setQuickDraft((prev) => ({
+                                ...prev,
+                                customFeeInput: raw,
+                                customMonthlyFee:
+                                  !Number.isNaN(parsed) && parsed >= 0
+                                    ? roundCurrency(parsed)
+                                    : 0,
+                              }));
+                            }}
+                            onBlur={() => {
+                              const fee = getDraftMonthlyFee(quickDraft);
+                              setQuickDraft((prev) => ({
+                                ...prev,
+                                customMonthlyFee: fee,
+                                customFeeInput: fee.toFixed(2),
+                              }));
+                            }}
+                            className="w-full bg-white border border-zinc-200 rounded-lg px-2.5 py-1.5 text-zinc-900 font-mono font-bold focus:outline-none focus:ring-1 focus:ring-teal-600"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div>
                   <label className="text-zinc-700 font-semibold block mb-1">Professor Padrão</label>
@@ -3356,8 +4153,10 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                     })()}
                   </div>
                 )}
+                </>
+                )}
 
-                {canViewFinancialInfo && existingEnrollments.length > 0 && (
+                {canViewFinancialInfo && existingEnrollments.length > 0 && !quickDraft.isTrialClass && (
                   <div className="p-2.5 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-between text-[11px]">
                     <span className="font-semibold text-teal-950">
                       Novo total mensal do aluno ({existingEnrollments.length + 1} matrículas):
@@ -3389,7 +4188,11 @@ export const AlunosView: React.FC<AlunosViewProps> = ({
                     }}
                     className="px-5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-semibold"
                   >
-                    {existingEnrollments.length > 0 ? 'Incluir Nova Matrícula' : 'Concluir Matrícula'}
+                    {quickDraft.isTrialClass
+                      ? 'Agendar Aula Experimental'
+                      : existingEnrollments.length > 0
+                      ? 'Incluir Nova Matrícula'
+                      : 'Concluir Matrícula'}
                   </button>
                 </div>
               </div>

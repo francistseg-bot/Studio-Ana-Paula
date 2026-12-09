@@ -17,12 +17,18 @@ import {
   LayoutGrid,
   ArrowUpDown
 } from 'lucide-react';
-import { Modality, BillingType } from '../../types/studio';
+import { Modality, BillingType, ModalityPlanPeriod, ModalityPlanPrices } from '../../types/studio';
 import {
   BILLING_TYPE_BLOCKS,
   ModalitySortMode,
   sortModalities,
 } from '../../utils/modalitySort';
+import {
+  getAvailableModalityPlanOptions,
+  getPrimaryPriceFromPlanPrices,
+  hasConfiguredPlanPrices,
+  MODALITY_PLAN_OPTIONS,
+} from '../../utils/modalityPlans';
 
 interface ModalidadesViewProps {
   modalities: Modality[];
@@ -55,6 +61,18 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
   const [daysPerWeek, setDaysPerWeek] = useState<number>(2);
   const [packageClasses, setPackageClasses] = useState<string>('10');
   const [price, setPrice] = useState('');
+  const [enabledPlans, setEnabledPlans] = useState<Record<ModalityPlanPeriod, boolean>>({
+    mensal: true,
+    trimestral: false,
+    semestral: false,
+    anual: false,
+  });
+  const [planPriceInputs, setPlanPriceInputs] = useState<Record<ModalityPlanPeriod, string>>({
+    mensal: '',
+    trimestral: '',
+    semestral: '',
+    anual: '',
+  });
   const [additionalTeacherFee, setAdditionalTeacherFee] = useState('35.00');
   const [description, setDescription] = useState('');
 
@@ -105,6 +123,18 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
     setDaysPerWeek(2);
     setPackageClasses('10');
     setPrice('');
+    setEnabledPlans({
+      mensal: true,
+      trimestral: false,
+      semestral: false,
+      anual: false,
+    });
+    setPlanPriceInputs({
+      mensal: '',
+      trimestral: '',
+      semestral: '',
+      anual: '',
+    });
     setAdditionalTeacherFee('35.00');
     setDescription('');
     setIsModalOpen(true);
@@ -117,9 +147,70 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
     setDaysPerWeek(mod.daysPerWeek || 2);
     setPackageClasses(mod.packageClasses ? mod.packageClasses.toString() : '10');
     setPrice(mod.price.toString());
+
+    const hasPlans = hasConfiguredPlanPrices(mod);
+    const baseStr = mod.price.toString();
+    if (hasPlans && mod.planPrices) {
+      setEnabledPlans({
+        mensal: typeof mod.planPrices.mensal === 'number',
+        trimestral: typeof mod.planPrices.trimestral === 'number',
+        semestral: typeof mod.planPrices.semestral === 'number',
+        anual: typeof mod.planPrices.anual === 'number',
+      });
+      setPlanPriceInputs({
+        mensal:
+          typeof mod.planPrices.mensal === 'number'
+            ? mod.planPrices.mensal.toString()
+            : baseStr,
+        trimestral:
+          typeof mod.planPrices.trimestral === 'number'
+            ? mod.planPrices.trimestral.toString()
+            : baseStr,
+        semestral:
+          typeof mod.planPrices.semestral === 'number'
+            ? mod.planPrices.semestral.toString()
+            : baseStr,
+        anual:
+          typeof mod.planPrices.anual === 'number'
+            ? mod.planPrices.anual.toString()
+            : baseStr,
+      });
+    } else {
+      setEnabledPlans({
+        mensal: true,
+        trimestral: false,
+        semestral: false,
+        anual: false,
+      });
+      setPlanPriceInputs({
+        mensal: baseStr,
+        trimestral: baseStr,
+        semestral: baseStr,
+        anual: baseStr,
+      });
+    }
+
     setAdditionalTeacherFee(mod.additionalTeacherFee ? mod.additionalTeacherFee.toString() : '35.00');
     setDescription(mod.description || '');
     setIsModalOpen(true);
+  };
+
+  const handleTogglePlanPeriod = (planKey: ModalityPlanPeriod) => {
+    setEnabledPlans((prev) => {
+      const nextVal = !prev[planKey];
+      const activeCount = Object.values(prev).filter(Boolean).length;
+      if (!nextVal && activeCount <= 1) {
+        return prev; // Garante pelo menos 1 plano ativo
+      }
+      if (nextVal) {
+        setPlanPriceInputs((currInputs) => {
+          if (currInputs[planKey]?.trim()) return currInputs;
+          const fallbackVal = currInputs.mensal || price || '0';
+          return { ...currInputs, [planKey]: fallbackVal };
+        });
+      }
+      return { ...prev, [planKey]: nextVal };
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -128,6 +219,24 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
 
     const parsedPkg = billingType === 'pacote' ? (parseInt(packageClasses) || 10) : undefined;
 
+    let resolvedPrice = parseFloat(price) || 0;
+    let resolvedPlanPrices: ModalityPlanPrices | undefined;
+
+    if (billingType === 'mensalidade') {
+      const nextPlans: ModalityPlanPrices = {};
+      MODALITY_PLAN_OPTIONS.forEach((opt) => {
+        if (enabledPlans[opt.key]) {
+          const parsedVal = parseFloat((planPriceInputs[opt.key] || '').replace(',', '.'));
+          nextPlans[opt.key] =
+            !Number.isNaN(parsedVal) && parsedVal >= 0
+              ? Math.round(parsedVal * 100) / 100
+              : 0;
+        }
+      });
+      resolvedPlanPrices = nextPlans;
+      resolvedPrice = getPrimaryPriceFromPlanPrices(nextPlans, resolvedPrice);
+    }
+
     if (editingModality) {
       const updated: Modality = {
         ...editingModality,
@@ -135,10 +244,15 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
         billingType,
         daysPerWeek: billingType === 'mensalidade' ? daysPerWeek : 0,
         packageClasses: parsedPkg,
-        price: parseFloat(price) || 0,
+        price: resolvedPrice,
         additionalTeacherFee: billingType === 'reposicao' ? (parseFloat(additionalTeacherFee) || 0) : undefined,
         description: description || 'Modalidade cadastrada no Studio.',
       };
+      if (resolvedPlanPrices) {
+        updated.planPrices = resolvedPlanPrices;
+      } else {
+        delete updated.planPrices;
+      }
       onUpdateModality(updated);
     } else {
       const newMod: Modality = {
@@ -147,7 +261,8 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
         billingType,
         daysPerWeek: billingType === 'mensalidade' ? daysPerWeek : 0,
         packageClasses: parsedPkg,
-        price: parseFloat(price) || 0,
+        price: resolvedPrice,
+        ...(resolvedPlanPrices ? { planPrices: resolvedPlanPrices } : {}),
         additionalTeacherFee: billingType === 'reposicao' ? (parseFloat(additionalTeacherFee) || 0) : undefined,
         description: description || (
           billingType === 'reposicao' 
@@ -257,13 +372,36 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
             </div>
           </div>
         ) : (
-          <div className="flex items-baseline gap-1 my-2">
-            <span className="text-2xl font-extrabold font-mono text-zinc-900 tabular-nums">
-              R$ {mod.price.toFixed(2)}
-            </span>
-            <span className="text-xs text-zinc-500">
-              {mod.billingType === 'mensalidade' ? '/mês' : '/sessão'}
-            </span>
+          <div className="my-2 space-y-2">
+            <div className="flex items-baseline gap-1">
+              <span className="text-2xl font-extrabold font-mono text-zinc-900 tabular-nums">
+                R$ {mod.price.toFixed(2)}
+              </span>
+              <span className="text-xs text-zinc-500">
+                {mod.billingType === 'mensalidade' ? '/mês (base)' : '/sessão'}
+              </span>
+            </div>
+
+            {mod.billingType === 'mensalidade' && hasConfiguredPlanPrices(mod) && (
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                {getAvailableModalityPlanOptions(mod).map((plan) => (
+                  <div
+                    key={plan.key}
+                    className="px-2 py-1.5 rounded-lg bg-teal-50/70 border border-teal-200/70 flex items-center justify-between gap-1 text-[10.5px]"
+                    title={
+                      plan.months > 1
+                        ? `${plan.label}: R$ ${plan.monthlyPrice.toFixed(2)}/mês (Total ${plan.months}m: R$ ${plan.totalCyclePrice.toFixed(2)})`
+                        : `${plan.label}: R$ ${plan.monthlyPrice.toFixed(2)}/mês`
+                    }
+                  >
+                    <span className="font-bold text-teal-900">{plan.label}</span>
+                    <span className="font-mono font-bold text-zinc-900">
+                      R$ {plan.monthlyPrice.toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -471,7 +609,7 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
       {/* Modal: Cadastrar ou Editar Modalidade */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-md w-full p-6 animate-in fade-in zoom-in-95 duration-150 my-auto text-xs">
+          <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-lg w-full p-6 animate-in fade-in zoom-in-95 duration-150 my-auto text-xs max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-zinc-100 mb-4">
               <div className="flex items-center gap-2">
                 <div className="p-2 rounded-xl bg-zinc-950 text-teal-400">
@@ -649,40 +787,126 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
                 </div>
               )}
 
-              <div>
-                <label className="text-zinc-700 font-semibold block mb-1">
-                  {billingType === 'mensalidade' 
-                    ? 'Valor da Mensalidade (R$) *' 
-                    : billingType === 'reposicao' 
-                    ? 'Valor Cobrado do Aluno (R$ - 0 se inclusa) *' 
-                    : billingType === 'pacote'
-                    ? 'Valor Total do Pacote (R$) *'
-                    : 'Valor da Aula Avulsa (R$) *'}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  required
-                  placeholder={
-                    billingType === 'reposicao' 
-                      ? '0.00' 
+              {billingType === 'mensalidade' ? (
+                <div className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200/80 space-y-3">
+                  <div>
+                    <label className="text-teal-950 font-bold block text-xs">
+                      Planos Disponíveis para Escolha do Aluno *
+                    </label>
+                    <p className="text-[10.5px] text-teal-800 mt-0.5">
+                      Selecione os planos oferecidos (Mensal, Trimestral, Semestral, Anual) e edite o valor mensal de cada opção escolhida.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {MODALITY_PLAN_OPTIONS.map((opt) => {
+                      const isActive = enabledPlans[opt.key];
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => handleTogglePlanPeriod(opt.key)}
+                          className={`py-1.5 px-2 rounded-lg border text-center font-semibold text-[11px] flex items-center justify-center gap-1 transition-all ${
+                            isActive
+                              ? 'bg-teal-700 text-white border-teal-700 font-bold shadow-2xs'
+                              : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
+                          }`}
+                        >
+                          {isActive && <Check className="w-3 h-3 shrink-0" />}
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    {MODALITY_PLAN_OPTIONS.filter((opt) => enabledPlans[opt.key]).map((opt) => {
+                      const rawVal = planPriceInputs[opt.key] ?? '';
+                      const parsedVal = parseFloat(rawVal.replace(',', '.'));
+                      const cycleTotal =
+                        !Number.isNaN(parsedVal) && parsedVal > 0
+                          ? parsedVal * opt.months
+                          : 0;
+
+                      return (
+                        <div
+                          key={opt.key}
+                          className="p-2.5 rounded-xl bg-white border border-teal-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div>
+                            <span className="font-bold text-zinc-900 text-xs block">
+                              Plano {opt.label}
+                            </span>
+                            <span className="text-[10px] text-zinc-500">
+                              {opt.months === 1
+                                ? 'Cobrança mensal padrão (1 mês)'
+                                : `Fidelidade de ${opt.months} meses${
+                                    cycleTotal > 0
+                                      ? ` · Total do ciclo: R$ ${cycleTotal.toFixed(2)}`
+                                      : ''
+                                  }`}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] font-semibold text-zinc-500">R$</span>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              required
+                              placeholder="380.00"
+                              value={rawVal}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setPlanPriceInputs((prev) => ({ ...prev, [opt.key]: val }));
+                                if (opt.key === 'mensal') {
+                                  setPrice(val);
+                                }
+                              }}
+                              className="w-28 bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 text-zinc-900 font-mono font-bold text-right focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                            />
+                            <span className="text-[10px] text-zinc-500">/mês</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="text-zinc-700 font-semibold block mb-1">
+                    {billingType === 'reposicao' 
+                      ? 'Valor Cobrado do Aluno (R$ - 0 se inclusa) *' 
                       : billingType === 'pacote'
-                      ? '1100.00'
-                      : '380.00'
-                  }
-                  value={price}
-                  onChange={(e) => setPrice(e.target.value)}
-                  className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 font-mono"
-                />
-                {billingType === 'pacote' && parseFloat(price) > 0 && parseInt(packageClasses) > 0 && (
-                  <p className="text-[11px] text-blue-700 font-medium mt-1.5 flex items-center gap-1">
-                    <span>💡</span>
-                    <span>
-                      Equivalente a <strong className="font-bold">R$ {(parseFloat(price) / parseInt(packageClasses)).toFixed(2)}</strong> por aula / atendimento.
-                    </span>
-                  </p>
-                )}
-              </div>
+                      ? 'Valor Total do Pacote (R$) *'
+                      : 'Valor da Aula Avulsa (R$) *'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    placeholder={
+                      billingType === 'reposicao' 
+                        ? '0.00' 
+                        : billingType === 'pacote'
+                        ? '1100.00'
+                        : '380.00'
+                    }
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2 text-zinc-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600 font-mono"
+                  />
+                  {billingType === 'pacote' && parseFloat(price) > 0 && parseInt(packageClasses) > 0 && (
+                    <p className="text-[11px] text-blue-700 font-medium mt-1.5 flex items-center gap-1">
+                      <span>💡</span>
+                      <span>
+                        Equivalente a <strong className="font-bold">R$ {(parseFloat(price) / parseInt(packageClasses)).toFixed(2)}</strong> por aula / atendimento.
+                      </span>
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="text-zinc-700 font-semibold block mb-1">

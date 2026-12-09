@@ -15,10 +15,12 @@ import {
   DollarSign,
   XCircle,
   CheckCircle2,
-  LogOut
+  LogOut,
+  Building2
 } from 'lucide-react';
-import { MainNavigation, UserAccount } from '../types/studio';
+import { MainNavigation, StudioUnitId, UserAccount } from '../types/studio';
 import { canAccessTab } from '../utils/permissions';
+import { STUDIO_UNITS, getUnitDefinition } from '../utils/units';
 
 interface SidebarProps {
   currentTab: MainNavigation;
@@ -27,6 +29,10 @@ interface SidebarProps {
   inactiveStudentsCount: number;
   currentUser?: UserAccount | null;
   onLogout?: () => void;
+  activeUnit: StudioUnitId;
+  allowedUnits: StudioUnitId[];
+  onSelectUnit: (unitId: StudioUnitId) => void;
+  companyCnpj?: string;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -36,9 +42,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   inactiveStudentsCount,
   currentUser,
   onLogout,
+  activeUnit,
+  allowedUnits,
+  onSelectUnit,
+  companyCnpj,
 }) => {
   const [isCadastrosOpen, setIsCadastrosOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const activeUnitDef = getUnitDefinition(activeUnit);
+  const canSwitchUnits = allowedUnits.length > 1;
 
   const isCadastrosActive = currentTab.startsWith('cadastros-');
 
@@ -80,17 +92,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
               Ana Paula Rodrigues
             </h1>
             <p className="text-[10px] text-zinc-400">
-              Pilates & Fisioterapia
+              Pilates & Fisioterapia · {activeUnitDef.label}
             </p>
           </div>
         </div>
 
-        <button
-          onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          className="p-1.5 rounded-lg bg-zinc-900 text-zinc-200 hover:text-white"
-        >
-          {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-        </button>
+        <div className="flex items-center gap-2">
+          {canSwitchUnits && (
+            <button
+              type="button"
+              onClick={() =>
+                onSelectUnit(activeUnit === 'unidade-1' ? 'unidade-2' : 'unidade-1')
+              }
+              className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition-colors ${
+                activeUnit === 'unidade-2'
+                  ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/50'
+                  : 'bg-teal-500/20 text-teal-300 border-teal-500/40'
+              }`}
+              title="Alternar Unidade / Operação"
+            >
+              {activeUnitDef.shortLabel}
+            </button>
+          )}
+          <button
+            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            className="p-1.5 rounded-lg bg-zinc-900 text-zinc-200 hover:text-white"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
+        </div>
       </div>
 
       {/* Backdrop for Mobile */}
@@ -132,6 +162,83 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 Gestão Clínica & Operacional
               </p>
             </div>
+          </div>
+
+          {/* Seletor de Unidade / Operação (Separado por CNPJ) */}
+          <div className="px-4 py-3 border-b border-zinc-800/80 bg-zinc-900/50">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                <Building2 className="w-3.5 h-3.5 text-teal-400" />
+                <span>Unidade / Operação</span>
+              </div>
+              {companyCnpj && (
+                <span className="text-[9px] font-mono text-zinc-400 truncate max-w-[115px]" title={`CNPJ: ${companyCnpj}`}>
+                  {companyCnpj}
+                </span>
+              )}
+            </div>
+
+            {canSwitchUnits ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {STUDIO_UNITS.filter((u) => allowedUnits.includes(u.id)).map((unit) => {
+                  const isSelected = activeUnit === unit.id;
+                  const isUnit2 = unit.id === 'unidade-2';
+                  return (
+                    <button
+                      key={unit.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectUnit(unit.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                        isSelected
+                          ? isUnit2
+                            ? 'bg-indigo-500/20 border-indigo-400/60 text-indigo-100 shadow-2xs'
+                            : 'bg-teal-500/20 border-teal-500/60 text-teal-100 shadow-2xs'
+                          : 'bg-zinc-950/60 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold leading-tight">{unit.label}</span>
+                        {isSelected && (
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              isUnit2 ? 'bg-indigo-400' : 'bg-teal-400'
+                            }`}
+                          />
+                        )}
+                      </div>
+                      <span className="text-[9px] text-zinc-400 block truncate mt-0.5">
+                        {unit.id === 'unidade-1' ? 'Matriz' : '2º CNPJ'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div
+                className={`px-3 py-2 rounded-xl border flex items-center justify-between ${
+                  activeUnit === 'unidade-2'
+                    ? 'bg-indigo-500/15 border-indigo-500/40 text-indigo-200'
+                    : 'bg-teal-500/15 border-teal-500/40 text-teal-200'
+                }`}
+              >
+                <div>
+                  <span className="text-xs font-bold block leading-tight">
+                    {activeUnitDef.label}
+                  </span>
+                  <span className="text-[10px] text-zinc-400 block">
+                    {activeUnitDef.subtitle}
+                  </span>
+                </div>
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    activeUnit === 'unidade-2' ? 'bg-indigo-400' : 'bg-teal-400'
+                  }`}
+                />
+              </div>
+            )}
           </div>
 
           {/* Navigation Links */}

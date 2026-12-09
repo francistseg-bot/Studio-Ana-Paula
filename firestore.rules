@@ -39,6 +39,39 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    // Unidade 2 (2º CNPJ / Operação Isolada)
+    match /u2_students/{studentId} {
+      allow read, write: if true;
+    }
+
+    match /u2_instructors/{instructorId} {
+      allow read, write: if true;
+    }
+
+    match /u2_modalities/{modalityId} {
+      allow read, write: if true;
+    }
+
+    match /u2_agendaSessions/{sessionId} {
+      allow read, write: if true;
+    }
+
+    match /u2_expenses/{expenseId} {
+      allow read, write: if true;
+    }
+
+    match /u2_expenseCategories/{categoryId} {
+      allow read, write: if true;
+    }
+
+    match /u2_commissionClosings/{closingId} {
+      allow read, write: if true;
+    }
+
+    match /u2_settings/{settingId} {
+      allow read, write: if true;
+    }
+
     match /test/{docId} {
       allow read, write: if true;
     }

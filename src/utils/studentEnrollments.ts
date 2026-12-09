@@ -76,6 +76,23 @@ export function withSyncedEnrollments(student: Student, rawEnrollments: Enrollme
       if (!cleaned.pauseReason?.trim()) delete cleaned.pauseReason;
       else cleaned.pauseReason = cleaned.pauseReason.trim();
     }
+    if (!cleaned.isTrialClass) {
+      delete cleaned.isTrialClass;
+      delete cleaned.trialDate;
+      delete cleaned.trialTime;
+      delete cleaned.trialInstructorId;
+      delete cleaned.trialInstructorName;
+    } else {
+      cleaned.monthlyFee = 0;
+      cleaned.hasRecurringDiscount = false;
+      cleaned.recurringDiscountPercent = 0;
+      delete cleaned.recurringDiscountReason;
+      delete cleaned.planPeriod;
+      if (!cleaned.trialDate) delete cleaned.trialDate;
+      if (!cleaned.trialTime) delete cleaned.trialTime;
+      if (!cleaned.trialInstructorId) delete cleaned.trialInstructorId;
+      if (!cleaned.trialInstructorName) delete cleaned.trialInstructorName;
+    }
     return cleaned;
   });
 
@@ -292,6 +309,7 @@ export interface StudentEffectiveCycleSummary {
     discountedFee: number;
     isPaused: boolean;
     hasScheduledPause: boolean;
+    isTrial: boolean;
   }>;
   status: EffectiveBillingStatus;
   isPartiallyPaid: boolean;
@@ -299,8 +317,11 @@ export interface StudentEffectiveCycleSummary {
   overdueCount: number;
   pausedCount: number;
   scheduledPauseCount: number;
+  trialCount: number;
   unpausedCount: number;
+  billableCount: number;
   allPaused: boolean;
+  allTrial: boolean;
   totalCount: number;
   originalTotal: number;
   discountedTotal: number;
@@ -309,7 +330,7 @@ export interface StudentEffectiveCycleSummary {
 
 /**
  * Avalia o status financeiro consolidado do aluno no ciclo vigente (ou futuro de início),
- * desconsiderando matrículas atualmente pausadas das cobranças/atrasos.
+ * desconsiderando matrículas atualmente pausadas e aulas experimentais sem custos das cobranças/atrasos.
  */
 export function getStudentEffectiveBillingStatus(
   student: Student,
@@ -325,16 +346,21 @@ export function getStudentEffectiveBillingStatus(
     discountedFee: getEnrollmentDiscountedFee(enr),
     isPaused: isEnrollmentPausedOnDate(enr, todayIso),
     hasScheduledPause: hasScheduledOrActivePause(enr, todayIso),
+    isTrial: Boolean(enr.isTrialClass),
   }));
 
   const totalCount = evaluations.length;
   const pausedCount = evaluations.filter((e) => e.isPaused).length;
   const scheduledPauseCount = evaluations.filter((e) => e.hasScheduledPause).length;
+  const trialCount = evaluations.filter((e) => e.isTrial).length;
   const unpausedEvaluations = evaluations.filter((e) => !e.isPaused);
   const unpausedCount = unpausedEvaluations.length;
+  const billableEvaluations = evaluations.filter((e) => !e.isPaused && !e.isTrial);
+  const billableCount = billableEvaluations.length;
   const allPaused = totalCount > 0 && pausedCount === totalCount;
+  const allTrial = totalCount > 0 && unpausedCount > 0 && billableCount === 0 && trialCount > 0;
 
-  const billingScope = unpausedCount > 0 ? unpausedEvaluations : [];
+  const billingScope = billableCount > 0 ? billableEvaluations : [];
   const paidCount = billingScope.filter((e) => e.billing.status === 'pago').length;
   const overdueCount = billingScope.filter((e) => e.billing.status === 'vencido').length;
   const isPartiallyPaid = paidCount > 0 && paidCount < billingScope.length;
@@ -344,9 +370,11 @@ export function getStudentEffectiveBillingStatus(
       ? 'pago'
       : overdueCount > 0
       ? 'vencido'
+      : billingScope.length === 0 && allTrial
+      ? 'pago'
       : 'a_vencer';
 
-  const totalBasis = unpausedCount > 0 ? unpausedEvaluations : evaluations;
+  const totalBasis = billableCount > 0 ? billableEvaluations : unpausedCount > 0 ? unpausedEvaluations : evaluations;
   const originalTotal = roundCurrency(
     totalBasis.reduce((acc, e) => acc + e.originalFee, 0)
   );
@@ -369,8 +397,11 @@ export function getStudentEffectiveBillingStatus(
     overdueCount,
     pausedCount,
     scheduledPauseCount,
+    trialCount,
     unpausedCount,
+    billableCount,
     allPaused,
+    allTrial,
     totalCount,
     originalTotal,
     discountedTotal,

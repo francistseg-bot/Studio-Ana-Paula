@@ -41,21 +41,17 @@ import {
   CommissionOverridesMap,
   StudentCommissionOverride,
   MonthlyEnrollmentPaymentRecord,
-  MonthlyExpensePaymentRecord
+  MonthlyExpensePaymentRecord,
+  StudioUnitId
 } from './types/studio';
 
 import { 
-  INITIAL_STUDENTS, 
-  INITIAL_MODALITIES, 
-  INITIAL_INSTRUCTORS, 
   INITIAL_USERS,
-  INITIAL_COMPANY_DATA,
-  INITIAL_AGENDA_SESSIONS,
-  INITIAL_OPERATING_CONFIG,
-  INITIAL_EXPENSE_CATEGORIES,
-  INITIAL_EXPENSES,
   getStudioData,
-  setStudioData
+  setStudioData,
+  getInitialUnitDefaults,
+  getUnitStudioData,
+  setUnitStudioData
 } from './data/studioData';
 import { toLocalIsoDate } from './utils/agendaProjection';
 import {
@@ -77,12 +73,16 @@ import {
 } from './utils/commissionExpenseSync';
 import {
   canAccessTab,
+  canAccessUnit,
   canCloseInstructorCommissions,
   canViewMultipleAgendas,
   canViewRevenueAmounts,
   filterStudentsForUser,
+  getAllowedUnitsForUser,
   getDefaultTabForUser,
+  getDefaultUnitForUser,
   hasAnyPermission,
+  isMasterAdmin,
   resolveUserInstructor,
 } from './utils/permissions';
 import {
@@ -96,31 +96,56 @@ import {
   removeStudentEvolution,
 } from './utils/studentEvolutions';
 import { consolidateDuplicateStudents } from './utils/studentConsolidation';
+import {
+  getUnitCollectionName,
+  getUnitLabel,
+  UnitScopedCollectionBase,
+} from './utils/units';
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<MainNavigation>('dashboard');
 
   const [isCloudConnected, setIsCloudConnected] = useState<boolean>(false);
 
-  // State with LocalStorage Persistence
+  // Sessão de Usuário Autenticado (Login Inicial) — global entre unidades
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
+    getStudioData('currentUser', null)
+  );
+
+  // Unidade / Operação ativa ('unidade-1' ou 'unidade-2')
+  const [activeUnit, setActiveUnit] = useState<StudioUnitId>(() => {
+    const savedUser = getStudioData<UserAccount | null>('currentUser', null);
+    const savedUnit = getStudioData<StudioUnitId>('activeUnit', 'unidade-1');
+    if (savedUser) {
+      return getDefaultUnitForUser(savedUser, savedUnit);
+    }
+    return savedUnit === 'unidade-2' ? 'unidade-2' : 'unidade-1';
+  });
+
+  // Garante que caches locais só gravem quando todos os estados corresponderem à unidade ativa
+  const stateUnitRef = useRef<StudioUnitId>(activeUnit);
+
+  const initialUnitDefaults = getInitialUnitDefaults(activeUnit);
+
+  // State with Unit-Scoped LocalStorage Persistence
   const [companyData, setCompanyData] = useState<CompanyData>(() =>
-    getStudioData('companyData', INITIAL_COMPANY_DATA)
+    getUnitStudioData(activeUnit, 'companyData', initialUnitDefaults.companyData)
   );
 
   const [students, setStudents] = useState<Student[]>(() =>
-    getStudioData('students', INITIAL_STUDENTS)
+    getUnitStudioData(activeUnit, 'students', initialUnitDefaults.students)
   );
 
   const [modalities, setModalities] = useState<Modality[]>(() =>
-    getStudioData('modalities', INITIAL_MODALITIES)
+    getUnitStudioData(activeUnit, 'modalities', initialUnitDefaults.modalities)
   );
 
   const [instructors, setInstructors] = useState<Instructor[]>(() =>
-    getStudioData('instructors', INITIAL_INSTRUCTORS)
+    getUnitStudioData(activeUnit, 'instructors', initialUnitDefaults.instructors)
   );
 
   const [users, setUsers] = useState<UserAccount[]>(() => {
-    // Garante que a conta do Administrador Master oficial esteja sempre ativa com a senha 'admin'
+    // Garante que a conta do Administrador Master oficial esteja sempre ativa com acesso a ambas as unidades
     const saved = getStudioData('users', INITIAL_USERS);
     const masterAccount = saved?.find(
       (u: UserAccount) => u.email.trim().toLowerCase() === 'admin@studioanapaula.com.br' && (u.password === 'admin' || u.password === 'admin123')
@@ -133,32 +158,27 @@ export default function App() {
   });
 
   const [agendaSessions, setAgendaSessions] = useState<AgendaClassSession[]>(() =>
-    getStudioData('agendaSessions', INITIAL_AGENDA_SESSIONS)
+    getUnitStudioData(activeUnit, 'agendaSessions', initialUnitDefaults.agendaSessions)
   );
 
   const [operatingConfig, setOperatingConfig] = useState<StudioOperatingConfig>(() =>
-    getStudioData('operatingConfig', INITIAL_OPERATING_CONFIG)
+    getUnitStudioData(activeUnit, 'operatingConfig', initialUnitDefaults.operatingConfig)
   );
 
   const [expenses, setExpenses] = useState<Expense[]>(() =>
-    getStudioData('expenses', INITIAL_EXPENSES)
+    getUnitStudioData(activeUnit, 'expenses', initialUnitDefaults.expenses)
   );
   
   const [expenseCategories, setExpenseCategories] = useState<ExpenseCategory[]>(() =>
-    getStudioData('expenseCategories', INITIAL_EXPENSE_CATEGORIES)
+    getUnitStudioData(activeUnit, 'expenseCategories', initialUnitDefaults.expenseCategories)
   );
 
   const [commissionClosings, setCommissionClosings] = useState<MonthlyCommissionClosing[]>(() =>
-    getStudioData('commissionClosings', [])
+    getUnitStudioData(activeUnit, 'commissionClosings', initialUnitDefaults.commissionClosings)
   );
 
   const [commissionOverrides, setCommissionOverrides] = useState<CommissionOverridesMap>(() =>
-    getStudioData('commissionOverrides', {})
-  );
-
-  // Sessão de Usuário Autenticado (Login Inicial)
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
-    getStudioData('currentUser', null)
+    getUnitStudioData(activeUnit, 'commissionOverrides', initialUnitDefaults.commissionOverrides)
   );
 
   // Filter passed from dashboard balloon click to AlunosView
@@ -173,13 +193,31 @@ export default function App() {
   // Contract emission modal from StudentDetailView
   const [contractStudent, setContractStudent] = useState<Student | null>(null);
 
-  // Sincronização em tempo real via Firebase Firestore (Multi-dispositivos: Web e Mobile)
+  // Helpers Firestore escopados pela Unidade ativa
+  const saveUnitDoc = <T extends { id: string }>(
+    base: UnitScopedCollectionBase,
+    item: T,
+    targetUnit: StudioUnitId = activeUnit
+  ) => saveDocument(getUnitCollectionName(targetUnit, base), item);
+
+  const saveUnitDocs = <T extends { id: string }>(
+    base: UnitScopedCollectionBase,
+    items: T[],
+    targetUnit: StudioUnitId = activeUnit
+  ) => saveMultipleDocuments(getUnitCollectionName(targetUnit, base), items);
+
+  const deleteUnitDoc = (
+    base: UnitScopedCollectionBase,
+    id: string,
+    targetUnit: StudioUnitId = activeUnit
+  ) => deleteDocument(getUnitCollectionName(targetUnit, base), id);
+
+  // Conexão Firestore e Usuários Globais (compartilhados entre todas as unidades)
   useEffect(() => {
     testFirestoreConnection().then(connected => {
       setIsCloudConnected(connected);
     });
 
-    // 1. Usuários compartilhados entre todos os aparelhos
     const unsubUsers = subscribeToCollection<UserAccount>(
       'users',
       (cloudUsers) => {
@@ -199,97 +237,122 @@ export default function App() {
       INITIAL_USERS
     );
 
-    // 2. Alunos
+    return () => {
+      unsubUsers();
+    };
+  }, []);
+
+  // Sincronização em tempo real por Unidade / Operação (dados 100% separados entre Unidade 1 e Unidade 2)
+  useEffect(() => {
+    let isActiveSubscription = true;
+    const defaults = getInitialUnitDefaults(activeUnit);
+    const col = (base: UnitScopedCollectionBase) => getUnitCollectionName(activeUnit, base);
+
+    // 1. Alunos
     const unsubStudents = subscribeToCollection<Student>(
-      'students',
+      col('students'),
       (cloudStudents) => {
+        if (!isActiveSubscription) return;
         setStudents(cloudStudents);
       },
-      INITIAL_STUDENTS
+      defaults.students
     );
 
-    // 3. Modalidades
+    // 2. Modalidades
     const unsubModalities = subscribeToCollection<Modality>(
-      'modalities',
+      col('modalities'),
       (cloudModalities) => {
+        if (!isActiveSubscription) return;
         setModalities(cloudModalities);
       },
-      INITIAL_MODALITIES
+      defaults.modalities
     );
 
-    // 4. Professores
+    // 3. Professores
     const unsubInstructors = subscribeToCollection<Instructor>(
-      'instructors',
+      col('instructors'),
       (cloudInstructors) => {
+        if (!isActiveSubscription) return;
         setInstructors(cloudInstructors);
       },
-      INITIAL_INSTRUCTORS
+      defaults.instructors
     );
 
-    // 5. Sessões e Horários da Agenda
+    // 4. Sessões e Horários da Agenda
     const unsubSessions = subscribeToCollection<AgendaClassSession>(
-      'agendaSessions',
+      col('agendaSessions'),
       (cloudSessions) => {
+        if (!isActiveSubscription) return;
         setAgendaSessions(cloudSessions);
       },
-      INITIAL_AGENDA_SESSIONS
+      defaults.agendaSessions
     );
 
-    // 6. Despesas
+    // 5. Despesas
     const unsubExpenses = subscribeToCollection<Expense>(
-      'expenses',
+      col('expenses'),
       (cloudExpenses) => {
+        if (!isActiveSubscription) return;
         setExpenses(cloudExpenses);
       },
-      INITIAL_EXPENSES
+      defaults.expenses
     );
 
-    // 7. Categorias de Despesas
+    // 6. Categorias de Despesas
     const unsubCategories = subscribeToCollection<ExpenseCategory>(
-      'expenseCategories',
+      col('expenseCategories'),
       (cloudCategories) => {
+        if (!isActiveSubscription) return;
         setExpenseCategories(cloudCategories);
       },
-      INITIAL_EXPENSE_CATEGORIES
+      defaults.expenseCategories
     );
 
-    // 8. Fechamentos de Comissões
+    // 7. Fechamentos de Comissões
     const unsubClosings = subscribeToCollection<MonthlyCommissionClosing>(
-      'commissionClosings',
+      col('commissionClosings'),
       (cloudClosings) => {
+        if (!isActiveSubscription) return;
         setCommissionClosings(cloudClosings);
       },
-      []
+      defaults.commissionClosings
     );
 
-    // 9. Configurações gerais (Empresa e Horários de funcionamento)
+    // 8. Configurações gerais da Unidade (Empresa, Contrato, Horários e Ajustes de Comissão)
     const unsubSettings = subscribeToCollection<{ id: string; [key: string]: any }>(
-      'settings',
+      col('settings'),
       (cloudSettings) => {
+        if (!isActiveSubscription) return;
         const company = cloudSettings.find(s => s.id === 'companyData');
         if (company) {
           const { id, ...rest } = company;
           setCompanyData(rest as CompanyData);
+        } else {
+          setCompanyData(defaults.companyData);
         }
         const opConfig = cloudSettings.find(s => s.id === 'operatingConfig');
         if (opConfig) {
           const { id, ...rest } = opConfig;
           setOperatingConfig(rest as StudioOperatingConfig);
+        } else {
+          setOperatingConfig(defaults.operatingConfig);
         }
         const commOverrides = cloudSettings.find(s => s.id === 'commissionOverrides');
         if (commOverrides && commOverrides.entries) {
           setCommissionOverrides(commOverrides.entries as CommissionOverridesMap);
+        } else {
+          setCommissionOverrides(defaults.commissionOverrides);
         }
       },
       [
-        { id: 'companyData', ...INITIAL_COMPANY_DATA },
-        { id: 'operatingConfig', ...INITIAL_OPERATING_CONFIG },
+        { id: 'companyData', ...defaults.companyData },
+        { id: 'operatingConfig', ...defaults.operatingConfig },
         { id: 'commissionOverrides', entries: {} }
       ]
     );
 
     return () => {
-      unsubUsers();
+      isActiveSubscription = false;
       unsubStudents();
       unsubModalities();
       unsubInstructors();
@@ -299,58 +362,100 @@ export default function App() {
       unsubClosings();
       unsubSettings();
     };
-  }, []);
+  }, [activeUnit]);
 
-  // Persist to local cache for instant cold start
+  // Persist to unit-scoped local cache for instant cold start
   useEffect(() => {
-    setStudioData('companyData', companyData);
-  }, [companyData]);
-
-  useEffect(() => {
-    setStudioData('students', students);
-  }, [students]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'companyData', companyData);
+  }, [activeUnit, companyData]);
 
   useEffect(() => {
-    setStudioData('modalities', modalities);
-  }, [modalities]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'students', students);
+  }, [activeUnit, students]);
 
   useEffect(() => {
-    setStudioData('instructors', instructors);
-  }, [instructors]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'modalities', modalities);
+  }, [activeUnit, modalities]);
+
+  useEffect(() => {
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'instructors', instructors);
+  }, [activeUnit, instructors]);
 
   useEffect(() => {
     setStudioData('users', users);
   }, [users]);
 
   useEffect(() => {
-    setStudioData('agendaSessions', agendaSessions);
-  }, [agendaSessions]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'agendaSessions', agendaSessions);
+  }, [activeUnit, agendaSessions]);
 
   useEffect(() => {
-    setStudioData('operatingConfig', operatingConfig);
-  }, [operatingConfig]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'operatingConfig', operatingConfig);
+  }, [activeUnit, operatingConfig]);
 
   useEffect(() => {
-    setStudioData('expenses', expenses);
-  }, [expenses]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'expenses', expenses);
+  }, [activeUnit, expenses]);
 
   useEffect(() => {
-    setStudioData('expenseCategories', expenseCategories);
-  }, [expenseCategories]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'expenseCategories', expenseCategories);
+  }, [activeUnit, expenseCategories]);
 
   useEffect(() => {
-    setStudioData('commissionClosings', commissionClosings);
-  }, [commissionClosings]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'commissionClosings', commissionClosings);
+  }, [activeUnit, commissionClosings]);
 
   useEffect(() => {
-    setStudioData('commissionOverrides', commissionOverrides);
-  }, [commissionOverrides]);
+    if (stateUnitRef.current !== activeUnit) return;
+    setUnitStudioData(activeUnit, 'commissionOverrides', commissionOverrides);
+  }, [activeUnit, commissionOverrides]);
 
   useEffect(() => {
     setStudioData('currentUser', currentUser);
   }, [currentUser]);
 
-  // Auditoria e segurança contínua: se o usuário for excluído/inativado ou tiver permissões alteradas em 2.2 Usuários, aplica em tempo real
+  const switchToUnit = (nextUnit: StudioUnitId) => {
+    if (nextUnit === activeUnit) return;
+    const defaults = getInitialUnitDefaults(nextUnit);
+
+    stateUnitRef.current = nextUnit;
+    setActiveUnit(nextUnit);
+    setStudioData('activeUnit', nextUnit);
+
+    setSelectedStudent(null);
+    setContractStudent(null);
+    setAlunosFilter(undefined);
+    consolidationProcessedKeyRef.current = '';
+    normalizedRolloverStudentsRef.current.clear();
+    normalizedRolloverExpensesRef.current.clear();
+
+    setCompanyData(getUnitStudioData(nextUnit, 'companyData', defaults.companyData));
+    setStudents(getUnitStudioData(nextUnit, 'students', defaults.students));
+    setModalities(getUnitStudioData(nextUnit, 'modalities', defaults.modalities));
+    setInstructors(getUnitStudioData(nextUnit, 'instructors', defaults.instructors));
+    setAgendaSessions(getUnitStudioData(nextUnit, 'agendaSessions', defaults.agendaSessions));
+    setOperatingConfig(getUnitStudioData(nextUnit, 'operatingConfig', defaults.operatingConfig));
+    setExpenses(getUnitStudioData(nextUnit, 'expenses', defaults.expenses));
+    setExpenseCategories(getUnitStudioData(nextUnit, 'expenseCategories', defaults.expenseCategories));
+    setCommissionClosings(getUnitStudioData(nextUnit, 'commissionClosings', defaults.commissionClosings));
+    setCommissionOverrides(getUnitStudioData(nextUnit, 'commissionOverrides', defaults.commissionOverrides));
+  };
+
+  const handleSelectUnit = (unitId: StudioUnitId) => {
+    if (currentUser && !canAccessUnit(currentUser, unitId)) return;
+    switchToUnit(unitId);
+  };
+
+  // Auditoria e segurança contínua: se o usuário for excluído/inativado ou tiver permissões/unidades alteradas em 2.2 Usuários, aplica em tempo real
   useEffect(() => {
     if (currentUser && users.length > 0) {
       const activeAccount = users.find(
@@ -361,11 +466,21 @@ export default function App() {
       );
       if (!activeAccount) {
         setCurrentUser(null);
-      } else if (JSON.stringify(activeAccount) !== JSON.stringify(currentUser)) {
+        return;
+      }
+      const allowedUnitsForAccount = getAllowedUnitsForUser(activeAccount);
+      if (allowedUnitsForAccount.length === 0) {
+        setCurrentUser(null);
+        return;
+      }
+      if (!canAccessUnit(activeAccount, activeUnit)) {
+        switchToUnit(getDefaultUnitForUser(activeAccount));
+      }
+      if (JSON.stringify(activeAccount) !== JSON.stringify(currentUser)) {
         setCurrentUser(activeAccount);
       }
     }
-  }, [users, currentUser]);
+  }, [users, currentUser, activeUnit]);
 
   // Garante que o usuário nunca permaneça em uma aba para a qual não tem permissão
   useEffect(() => {
@@ -390,19 +505,19 @@ export default function App() {
 
     setStudents(result.consolidatedStudents);
     if (result.updatedPrimaryStudents.length > 0) {
-      saveMultipleDocuments('students', result.updatedPrimaryStudents);
+      saveUnitDocs('students', result.updatedPrimaryStudents);
     }
     result.duplicateStudentIdsToDelete.forEach((dupId) => {
-      deleteDocument('students', dupId);
+      deleteUnitDoc('students', dupId);
     });
 
     if (result.changedSessions.length > 0) {
       setAgendaSessions(result.updatedSessions);
-      saveMultipleDocuments('agendaSessions', result.changedSessions);
+      saveUnitDocs('agendaSessions', result.changedSessions);
     }
     if (result.overridesChanged) {
       setCommissionOverrides(result.updatedCommissionOverrides);
-      saveDocument('settings', {
+      saveUnitDoc('settings', {
         id: 'commissionOverrides',
         entries: result.updatedCommissionOverrides,
       });
@@ -425,6 +540,7 @@ export default function App() {
 
       let studentChanged = false;
       const nextEnrollments = enrollments.map((enr) => {
+        if (enr.isTrialClass) return enr;
         const prevPaidYm =
           enr.paymentDate && /^\d{4}-\d{2}/.test(enr.paymentDate)
             ? enr.paymentDate.slice(0, 7)
@@ -499,7 +615,7 @@ export default function App() {
 
     if (studentsToUpdate.length > 0) {
       setStudents(nextStudents);
-      saveMultipleDocuments('students', studentsToUpdate);
+      saveUnitDocs('students', studentsToUpdate);
     }
   }, [students]);
 
@@ -546,12 +662,16 @@ export default function App() {
 
     if (expensesToUpdate.length > 0) {
       setExpenses(nextExpenses);
-      saveMultipleDocuments('expenses', expensesToUpdate);
+      saveUnitDocs('expenses', expensesToUpdate);
     }
   }, [expenses]);
 
   // Handlers de Autenticação / Sessão
   const handleLogin = (user: UserAccount) => {
+    const targetUnit = getDefaultUnitForUser(user, activeUnit);
+    if (targetUnit !== activeUnit) {
+      switchToUnit(targetUnit);
+    }
     setCurrentUser(user);
     const defaultTab = getDefaultTabForUser(user);
     if (defaultTab) {
@@ -574,7 +694,7 @@ export default function App() {
       setExpenseCategories((prev) =>
         prev.some((c) => c.id === category.id) ? prev : [...prev, category]
       );
-      saveDocument('expenseCategories', category);
+      saveUnitDoc('expenseCategories', category);
     }
 
     const nextExpenses = [...expenses];
@@ -613,10 +733,10 @@ export default function App() {
     setExpenses(nextExpenses);
 
     if (expensesToSave.length > 0) {
-      saveMultipleDocuments('expenses', expensesToSave);
+      saveUnitDocs('expenses', expensesToSave);
     }
     expenseIdsToDelete.forEach((expId) => {
-      deleteDocument('expenses', expId);
+      deleteUnitDoc('expenses', expId);
     });
   };
 
@@ -642,7 +762,7 @@ export default function App() {
       return updated;
     });
 
-    saveMultipleDocuments('commissionClosings', closingsBatch);
+    saveUnitDocs('commissionClosings', closingsBatch);
     syncCommissionClosingsToPayables(closingsBatch);
   };
 
@@ -653,7 +773,7 @@ export default function App() {
   const handleReopenCommissionClosing = (closingId: string) => {
     const closingToReopen = commissionClosings.find((c) => c.id === closingId);
     setCommissionClosings((prev) => prev.filter((c) => c.id !== closingId));
-    deleteDocument('commissionClosings', closingId);
+    deleteUnitDoc('commissionClosings', closingId);
 
     if (closingToReopen) {
       const expectedExpId = getCommissionExpenseId(
@@ -666,7 +786,7 @@ export default function App() {
       );
       if (linkedExp && !linkedExp.isPaid) {
         setExpenses((prev) => prev.filter((e) => e.id !== linkedExp.id));
-        deleteDocument('expenses', linkedExp.id);
+        deleteUnitDoc('expenses', linkedExp.id);
       }
     }
   };
@@ -682,7 +802,7 @@ export default function App() {
       } else {
         next[periodKey] = overrides;
       }
-      saveDocument('settings', { id: 'commissionOverrides', entries: next });
+      saveUnitDoc('settings', { id: 'commissionOverrides', entries: next });
       return next;
     });
   };
@@ -754,6 +874,69 @@ export default function App() {
 
     enrollments.forEach((enr, enrIndex) => {
       const enrId = enr.id || `${student.id}__enr_${enrIndex}`;
+
+      if (enr.isTrialClass) {
+        const dateIso = enr.trialDate;
+        if (!dateIso || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return;
+        if (isEnrollmentPausedOnDate(enr, dateIso)) return;
+
+        const slotTime = enr.trialTime || enr.scheduleTime || '08:00';
+        const slotInstructorId = enr.trialInstructorId || enr.instructorId || '';
+        const slotInstructorName = enr.trialInstructorName || enr.instructorName || 'A definir';
+
+        let sessionIndex = nextSessions.findIndex(
+          s => s.date === dateIso && s.time === slotTime && s.instructorId === slotInstructorId
+        );
+
+        if (sessionIndex === -1) {
+          const created: AgendaClassSession = {
+            id: `sess-${dateIso}-${slotTime.replace(':', '')}-${slotInstructorId}`,
+            date: dateIso,
+            time: slotTime,
+            instructorId: slotInstructorId,
+            instructorName: slotInstructorName,
+            modalityName: enr.modalityName,
+            maxCapacity: operatingConfig.defaultCapacity || 4,
+            students: [],
+          };
+          nextSessions.push(created);
+          sessionIndex = nextSessions.length - 1;
+        }
+
+        const targetSession = nextSessions[sessionIndex];
+        const isRemovedForDate = targetSession.removedStudentIds?.includes(student.id);
+        const alreadyInSlot = targetSession.students.some(
+          sl =>
+            sl.studentId === student.id &&
+            ((sl.enrollmentId && sl.enrollmentId === enrId) ||
+              (!sl.enrollmentId && (!sl.modalityId || sl.modalityId === enr.modalityId)))
+        );
+
+        if (!isRemovedForDate && !alreadyInSlot) {
+          nextSessions[sessionIndex] = {
+            ...targetSession,
+            students: [
+              ...targetSession.students,
+              {
+                id: `slot-${student.id}-${dateIso}-${slotTime.replace(':', '')}-${enrId.slice(-6)}`,
+                studentId: student.id,
+                studentName: student.name,
+                studentPhone: student.phone,
+                studentPhoto: student.photoUrl,
+                enrollmentId: enrId,
+                modalityId: enr.modalityId,
+                modalityName: enr.modalityName,
+                attendanceStatus: 'agendado',
+                isTrial: true,
+                notes: `Aula Experimental (Sem custos): ${enr.modalityName}`,
+              },
+            ],
+          };
+          changedIds.add(targetSession.id);
+        }
+        return;
+      }
+
       const { scheduleTime, instructorId, instructorName, modalityId, modalityName, startDate } = enr;
       const enrollmentSlots = getEnrollmentSlots(enr);
       const anchorIso = startDate && startDate > todayIso ? startDate : todayIso;
@@ -844,12 +1027,12 @@ export default function App() {
   const handleAddStudent = (newStudent: Student) => {
     const normalized = withSyncedEnrollments(newStudent, getStudentEnrollments(newStudent));
     setStudents((prev) => [normalized, ...prev]);
-    saveDocument('students', normalized);
+    saveUnitDoc('students', normalized);
     if (getStudentEnrollments(normalized).length > 0) {
       const { allSessions, changedSessions } = syncStudentToAgenda(normalized, agendaSessions);
       setAgendaSessions(allSessions);
       if (changedSessions.length > 0) {
-        saveMultipleDocuments('agendaSessions', changedSessions);
+        saveUnitDocs('agendaSessions', changedSessions);
       }
     }
   };
@@ -859,7 +1042,7 @@ export default function App() {
     setStudents((prev) =>
       prev.map((s) => (s.id === normalized.id ? normalized : s))
     );
-    saveDocument('students', normalized);
+    saveUnitDoc('students', normalized);
     if (selectedStudent && selectedStudent.id === normalized.id) {
       setSelectedStudent(normalized);
     }
@@ -867,7 +1050,7 @@ export default function App() {
     const { allSessions, changedSessions } = syncStudentToAgenda(normalized, agendaSessions);
     setAgendaSessions(allSessions);
     if (changedSessions.length > 0) {
-      saveMultipleDocuments('agendaSessions', changedSessions);
+      saveUnitDocs('agendaSessions', changedSessions);
     }
   };
 
@@ -1092,7 +1275,7 @@ export default function App() {
     );
 
     if (studentToSave) {
-      saveDocument('students', studentToSave);
+      saveUnitDoc('students', studentToSave);
     }
 
     if (
@@ -1117,12 +1300,12 @@ export default function App() {
     setStudents((prev) =>
       prev.map((s) => (s.id === studentId ? updatedStudent : s))
     );
-    saveDocument('students', updatedStudent);
+    saveUnitDoc('students', updatedStudent);
 
     const { allSessions, changedSessions } = syncStudentToAgenda(updatedStudent, agendaSessions);
     setAgendaSessions(allSessions);
     if (changedSessions.length > 0) {
-      saveMultipleDocuments('agendaSessions', changedSessions);
+      saveUnitDocs('agendaSessions', changedSessions);
     }
 
     if (selectedStudent && selectedStudent.id === studentId) {
@@ -1134,14 +1317,14 @@ export default function App() {
     if (!confirm('Tem certeza que deseja excluir permanentemente o cadastro deste aluno e todas as suas presenças agendadas?')) return;
     
     setStudents((prev) => prev.filter(s => s.id !== studentId));
-    deleteDocument('students', studentId);
+    deleteUnitDoc('students', studentId);
 
     setAgendaSessions((prev) => {
       const updated = prev.map(s => ({
         ...s,
         students: s.students.filter(slot => slot.studentId !== studentId)
       })).filter(s => s.students.length > 0);
-      saveMultipleDocuments('agendaSessions', updated);
+      saveUnitDocs('agendaSessions', updated);
       return updated;
     });
 
@@ -1163,7 +1346,7 @@ export default function App() {
       })
     );
     if (studentToSave) {
-      saveDocument('students', studentToSave);
+      saveUnitDoc('students', studentToSave);
     }
     if (selectedStudent && selectedStudent.id === studentId) {
       setSelectedStudent({ ...selectedStudent, signature });
@@ -1186,7 +1369,7 @@ export default function App() {
       })
     );
     if (updatedToSave) {
-      saveDocument('students', updatedToSave);
+      saveUnitDoc('students', updatedToSave);
       if (selectedStudent && selectedStudent.id === studentId) {
         setSelectedStudent(updatedToSave);
       }
@@ -1206,7 +1389,7 @@ export default function App() {
       })
     );
     if (updatedToSave) {
-      saveDocument('students', updatedToSave);
+      saveUnitDoc('students', updatedToSave);
       if (selectedStudent && selectedStudent.id === studentId) {
         setSelectedStudent(updatedToSave);
       }
@@ -1216,37 +1399,51 @@ export default function App() {
   // Modality handlers
   const handleAddModality = (newMod: Modality) => {
     setModalities((prev) => [...prev, newMod]);
-    saveDocument('modalities', newMod);
+    saveUnitDoc('modalities', newMod);
   };
 
   const handleUpdateModality = (updatedMod: Modality) => {
     setModalities((prev) =>
       prev.map((m) => (m.id === updatedMod.id ? updatedMod : m))
     );
-    saveDocument('modalities', updatedMod);
+    saveUnitDoc('modalities', updatedMod);
   };
 
   const handleDeleteModality = (modId: string) => {
     setModalities((prev) => prev.filter((m) => m.id !== modId));
-    deleteDocument('modalities', modId);
+    deleteUnitDoc('modalities', modId);
   };
 
   const handleApplyAdjustment = (type: 'percent' | 'fixed', value: number) => {
+    const adjustAmount = (base: number) =>
+      type === 'percent'
+        ? Math.round(base * (1 + value / 100) * 100) / 100
+        : Math.max(0, Math.round((base + value) * 100) / 100);
+
     const adjusted = modalities.map((m) => {
       if (m.billingType === 'reposicao') return m;
-      let newPrice = m.price;
-      if (type === 'percent') {
-        newPrice = Math.round((m.price * (1 + value / 100)) * 100) / 100;
-      } else {
-        newPrice = Math.max(0, Math.round((m.price + value) * 100) / 100);
+      const newPrice = adjustAmount(m.price);
+      if (!m.planPrices) {
+        return {
+          ...m,
+          price: newPrice,
+        };
       }
+      const nextPlanPrices: NonNullable<Modality['planPrices']> = {};
+      (['mensal', 'trimestral', 'semestral', 'anual'] as const).forEach((planKey) => {
+        const val = m.planPrices?.[planKey];
+        if (typeof val === 'number') {
+          nextPlanPrices[planKey] = adjustAmount(val);
+        }
+      });
       return {
         ...m,
-        price: newPrice
+        price: newPrice,
+        planPrices: nextPlanPrices,
       };
     });
     setModalities(adjusted);
-    saveMultipleDocuments('modalities', adjusted);
+    saveUnitDocs('modalities', adjusted);
     alert(`Reajuste de ${type === 'percent' ? `${value}%` : `R$ ${value.toFixed(2)}`} aplicado com sucesso em todas as modalidades!`);
   };
 
@@ -1255,7 +1452,7 @@ export default function App() {
       prev.map((m) => {
         if (m.id === modId) {
           const updated = { ...m, active: !m.active };
-          saveDocument('modalities', updated);
+          saveUnitDoc('modalities', updated);
           return updated;
         }
         return m;
@@ -1266,19 +1463,19 @@ export default function App() {
   // Instructor handlers
   const handleAddInstructor = (newInst: Instructor) => {
     setInstructors((prev) => [...prev, newInst]);
-    saveDocument('instructors', newInst);
+    saveUnitDoc('instructors', newInst);
   };
 
   const handleUpdateInstructor = (updatedInst: Instructor) => {
     setInstructors((prev) =>
       prev.map((i) => (i.id === updatedInst.id ? updatedInst : i))
     );
-    saveDocument('instructors', updatedInst);
+    saveUnitDoc('instructors', updatedInst);
   };
 
   const handleDeleteInstructor = (instId: string) => {
     setInstructors((prev) => prev.filter((i) => i.id !== instId));
-    deleteDocument('instructors', instId);
+    deleteUnitDoc('instructors', instId);
   };
 
   const handleToggleInstructorStatus = (instId: string) => {
@@ -1286,7 +1483,7 @@ export default function App() {
       prev.map((i) => {
         if (i.id === instId) {
           const updated: Instructor = { ...i, status: (i.status === 'Ativo' ? 'Inativo' : 'Ativo') as 'Ativo' | 'Inativo' };
-          saveDocument('instructors', updated);
+          saveUnitDoc('instructors', updated);
           return updated;
         }
         return i;
@@ -1294,25 +1491,37 @@ export default function App() {
     );
   };
 
-  // User handlers
+  // User handlers (globais entre unidades, com allowedUnits configurado no cadastro)
   const handleAddUser = (newUser: UserAccount) => {
     setUsers((prev) => [...prev, newUser]);
     saveDocument('users', newUser);
   };
 
   const handleUpdateUser = (updatedUser: UserAccount) => {
+    const safeUser = isMasterAdmin(updatedUser)
+      ? {
+          ...updatedUser,
+          role: 'Administrador' as const,
+          status: 'Ativo' as const,
+          allowedUnits: ['unidade-1', 'unidade-2'] as StudioUnitId[],
+        }
+      : updatedUser;
     setUsers((prev) =>
-      prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+      prev.map((u) => (u.id === safeUser.id ? safeUser : u))
     );
-    saveDocument('users', updatedUser);
+    saveDocument('users', safeUser);
   };
 
   const handleDeleteUser = (userId: string) => {
+    const target = users.find((u) => u.id === userId);
+    if (isMasterAdmin(target)) return;
     setUsers((prev) => prev.filter((u) => u.id !== userId));
     deleteDocument('users', userId);
   };
 
   const handleToggleUserStatus = (userId: string) => {
+    const target = users.find((u) => u.id === userId);
+    if (isMasterAdmin(target)) return;
     setUsers((prev) =>
       prev.map((u) => {
         if (u.id === userId) {
@@ -1346,8 +1555,10 @@ export default function App() {
 
   const activeStudentsCount = scopedStudents.filter((s) => s.status === 'ativo').length;
   const inactiveStudentsCount = scopedStudents.filter((s) => s.status === 'inativo').length;
+  const allowedUnitsForCurrentUser = getAllowedUnitsForUser(currentUser);
+  const currentUnitLabel = getUnitLabel(activeUnit);
 
-  // Tela Inicial de Login / Bloqueio de Acesso
+  // Tela Inicial de Login / Bloqueio de Acesso (inalterada)
   if (!currentUser) {
     return (
       <LoginView
@@ -1369,6 +1580,10 @@ export default function App() {
         inactiveStudentsCount={inactiveStudentsCount}
         currentUser={currentUser}
         onLogout={handleLogout}
+        activeUnit={activeUnit}
+        allowedUnits={allowedUnitsForCurrentUser}
+        onSelectUnit={handleSelectUnit}
+        companyCnpj={companyData.cnpj}
       />
 
       {/* Main Content Viewport (offset by 288px on lg screens for left sidebar) */}
@@ -1379,6 +1594,15 @@ export default function App() {
           <div className="flex items-center gap-2 text-xs truncate">
             <span className="font-semibold text-zinc-900 truncate">
               Studio Ana Paula Rodrigues
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${
+                activeUnit === 'unidade-2'
+                  ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                  : 'bg-teal-50 text-teal-800 border-teal-200'
+              }`}
+            >
+              {currentUnitLabel}
             </span>
             <span className="text-zinc-400">/</span>
             <span className="text-teal-700 font-semibold capitalize truncate">
@@ -1462,6 +1686,7 @@ export default function App() {
             <>
               {currentTab === 'dashboard' && canAccessTab(currentUser, 'dashboard') && (
                 <DashboardOverview
+                  key={`dash-${activeUnit}`}
                   students={students}
                   instructors={instructors}
                   agendaSessions={agendaSessions}
@@ -1478,18 +1703,23 @@ export default function App() {
 
               {currentTab === 'cadastros-empresa' && canAccessTab(currentUser, 'cadastros-empresa') && (
                 <EmpresaView
+                  key={`empresa-${activeUnit}`}
                   companyData={companyData}
+                  activeUnitLabel={currentUnitLabel}
                   onSaveCompanyData={(data) => {
                     setCompanyData(data);
-                    saveDocument('settings', { id: 'companyData', ...data });
+                    saveUnitDoc('settings', { id: 'companyData', ...data });
                   }}
                 />
               )}
 
               {currentTab === 'cadastros-usuarios' && canAccessTab(currentUser, 'cadastros-usuarios') && (
                 <UsuariosView
+                  key={`usuarios-${activeUnit}`}
                   users={users}
                   instructors={instructors}
+                  currentUser={currentUser}
+                  activeUnit={activeUnit}
                   onAddUser={handleAddUser}
                   onUpdateUser={handleUpdateUser}
                   onDeleteUser={handleDeleteUser}
@@ -1499,6 +1729,7 @@ export default function App() {
 
           {currentTab === 'cadastros-modalidades' && (
             <ModalidadesView
+              key={`mod-${activeUnit}`}
               modalities={modalities}
               onAddModality={handleAddModality}
               onUpdateModality={handleUpdateModality}
@@ -1510,6 +1741,7 @@ export default function App() {
 
           {currentTab === 'cadastros-alunos' && (
             <AlunosView
+              key={`alunos-${activeUnit}`}
               students={scopedStudentsForAlunos}
               modalities={modalities}
               instructors={scopedInstructors}
@@ -1527,6 +1759,7 @@ export default function App() {
 
           {currentTab === 'cadastros-professores' && (
             <ProfessoresView
+              key={`prof-${activeUnit}`}
               instructors={scopedInstructors}
               students={students}
               agendaSessions={scopedAgendaSessions}
@@ -1544,20 +1777,22 @@ export default function App() {
 
           {currentTab === 'cadastros-despesas' && (
             <DespesasView
+              key={`desp-${activeUnit}`}
               categories={expenseCategories}
               onAddCategory={(cat) => {
                 setExpenseCategories(prev => [...prev, cat]);
-                saveDocument('expenseCategories', cat);
+                saveUnitDoc('expenseCategories', cat);
               }}
               onDeleteCategory={(id) => {
                 setExpenseCategories(prev => prev.filter(c => c.id !== id));
-                deleteDocument('expenseCategories', id);
+                deleteUnitDoc('expenseCategories', id);
               }}
             />
           )}
 
           {currentTab === 'agenda' && (
             <AgendaView
+              key={`agenda-${activeUnit}`}
               sessions={agendaSessions}
               instructors={instructors}
               students={students}
@@ -1566,11 +1801,11 @@ export default function App() {
               currentUser={currentUser}
               onUpdateSessions={(updated) => {
                 setAgendaSessions(updated);
-                saveMultipleDocuments('agendaSessions', updated);
+                saveUnitDocs('agendaSessions', updated);
               }}
               onUpdateOperatingConfig={(cfg) => {
                 setOperatingConfig(cfg);
-                saveDocument('settings', { id: 'operatingConfig', ...cfg });
+                saveUnitDoc('settings', { id: 'operatingConfig', ...cfg });
               }}
               onSelectStudentDetail={(student) => setSelectedStudent(student)}
               onAddStudentEvolution={handleAddStudentEvolution}
@@ -1579,11 +1814,12 @@ export default function App() {
 
           {currentTab === 'financeiro-pagar' && (
             <ContrasAPagarView
+              key={`pagar-${activeUnit}`}
               expenses={expenses}
               categories={expenseCategories}
               onAddExpense={(exp) => {
                 setExpenses(prev => [exp, ...prev]);
-                saveDocument('expenses', exp);
+                saveUnitDoc('expenses', exp);
               }}
               onTogglePaid={(id, effectiveDate, targetPeriod) => {
                 const now = new Date();
@@ -1613,7 +1849,7 @@ export default function App() {
                       isPaid: isCurrentMonthOrOneOff ? willBePaid : e.isPaid,
                       paymentDate: isCurrentMonthOrOneOff ? resolvedPayDate : e.paymentDate,
                     };
-                    saveDocument('expenses', updated);
+                    saveUnitDoc('expenses', updated);
                     return updated;
                   }
                   return e;
@@ -1621,13 +1857,14 @@ export default function App() {
               }}
               onDeleteExpense={(id) => {
                 setExpenses(prev => prev.filter(e => e.id !== id));
-                deleteDocument('expenses', id);
+                deleteUnitDoc('expenses', id);
               }}
             />
           )}
 
           {currentTab === 'financeiro-receber' && (
             <ContasAReceberView
+              key={`receber-${activeUnit}`}
               students={students}
               instructors={instructors}
               onTogglePaid={(studentId, paidAmount, paymentDate, paymentMethod, targetPeriod, targetEnrollmentId) =>
@@ -1675,7 +1912,7 @@ export default function App() {
                     });
 
                     const updated = withSyncedEnrollments(s, nextEnrollments);
-                    saveDocument('students', updated);
+                    saveUnitDoc('students', updated);
                     return updated;
                   }
                   return s;
@@ -1691,7 +1928,7 @@ export default function App() {
                       : [];
                     const updated = withSyncedEnrollments(s, remaining);
                     updatedForAgenda = updated;
-                    saveDocument('students', updated);
+                    saveUnitDoc('students', updated);
                     return updated;
                   }
                   return s;
@@ -1700,7 +1937,7 @@ export default function App() {
                   const { allSessions, changedSessions } = syncStudentToAgenda(updatedForAgenda, agendaSessions);
                   setAgendaSessions(allSessions);
                   if (changedSessions.length > 0) {
-                    saveMultipleDocuments('agendaSessions', changedSessions);
+                    saveUnitDocs('agendaSessions', changedSessions);
                   }
                 }
               }}
@@ -1709,6 +1946,7 @@ export default function App() {
 
               {currentTab === 'financeiro-comissoes' && canAccessTab(currentUser, 'financeiro-comissoes') && (
                 <ComissoesView
+                  key={`comissoes-${activeUnit}`}
                   instructors={allowMultipleAgendas ? instructors : scopedInstructors}
                   students={students}
                   agendaSessions={allowMultipleAgendas ? agendaSessions : scopedAgendaSessions}
@@ -1729,6 +1967,7 @@ export default function App() {
 
               {currentTab === 'financeiro-dre' && canAccessTab(currentUser, 'financeiro-dre') && (
                 <DREView
+                  key={`dre-${activeUnit}`}
                   students={students}
                   expenses={expenses}
                   instructors={instructors}
@@ -1755,10 +1994,11 @@ export default function App() {
               Studio Ana Paula Rodrigues
             </span>
             <span>·</span>
-            <span>Pilates e Fisioterapia</span>
+            <span>{currentUnitLabel} · Pilates e Fisioterapia</span>
           </div>
           <p className="text-[11px] text-zinc-400">
-            {companyData.address} · Tel: {companyData.phone}
+            {companyData.address || 'Endereço não cadastrado para esta unidade'}
+            {companyData.phone ? ` · Tel: ${companyData.phone}` : ''}
           </p>
         </footer>
 

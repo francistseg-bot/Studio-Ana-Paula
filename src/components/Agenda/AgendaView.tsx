@@ -251,8 +251,17 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     const enrolledTimes = scopedStudents
       .filter(st => st.status === 'ativo')
       .flatMap(st =>
-        getStudentEnrollments(st).flatMap(enr =>
-          getEnrollmentSlots(enr)
+        getStudentEnrollments(st).flatMap(enr => {
+          if (enr.isTrialClass) {
+            if (!enr.trialDate || !weekDateSet.has(enr.trialDate)) return [];
+            const tInstId = enr.trialInstructorId || enr.instructorId;
+            if (effectiveInstructorFilter !== 'all' && tInstId !== effectiveInstructorFilter) {
+              return [];
+            }
+            if (isEnrollmentPausedOnDate(enr, enr.trialDate)) return [];
+            return [enr.trialTime || enr.scheduleTime];
+          }
+          return getEnrollmentSlots(enr)
             .filter(sl => {
               if (effectiveInstructorFilter !== 'all' && sl.instructorId !== effectiveInstructorFilter) {
                 return false;
@@ -263,8 +272,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
               if (matchingWeekDays.length === 0) return true;
               return matchingWeekDays.some(wd => !isEnrollmentPausedOnDate(enr, wd.date));
             })
-            .map(sl => sl.time)
-        )
+            .map(sl => sl.time);
+        })
       );
     return Array.from(new Set([...configured, ...sessionTimes, ...enrolledTimes])).sort();
   })();
@@ -851,6 +860,14 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                         {slot.studentPhone}
                                       </span>
 
+                                      {/* Aula Experimental Badge */}
+                                      {(slot.isTrial || slot.notes?.toLowerCase().includes('experimental')) && (
+                                        <div className="mt-1.5 px-1.5 py-0.5 rounded bg-violet-100 text-violet-900 text-[9px] font-bold border border-violet-200 flex items-center justify-between">
+                                          <span>Aula Experimental</span>
+                                          <span>Sem custos</span>
+                                        </div>
+                                      )}
+
                                       {/* Reposição Badge */}
                                       {slot.isReplacement && (
                                         <div className="mt-1.5 p-1 rounded bg-purple-100 text-purple-900 text-[9px] font-semibold border border-purple-200 flex items-center justify-between">
@@ -1114,14 +1131,17 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                   return (
                                     <div
                                       key={slot.id}
-                                      title={`${slot.studentName} · ${legendInfo.baseTitle}`}
+                                      title={`${slot.studentName} · ${legendInfo.baseTitle}${slot.isTrial ? ' (Aula Experimental - Sem custos)' : ''}`}
                                       className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold truncate flex items-center justify-between gap-1 ${legendInfo.theme.weekChipClass} ${
                                         isDimmed ? 'opacity-30' : ''
                                       }`}
                                     >
                                       <div className="flex items-center gap-1 min-w-0">
                                         <span className={`w-2 h-2 rounded-full shrink-0 ${legendInfo.theme.swatchBg}`} />
-                                        <span className="truncate">{slot.studentName.split(' ')[0]}</span>
+                                        <span className="truncate">
+                                          {slot.studentName.split(' ')[0]}
+                                          {slot.isTrial ? ' · Exp.' : ''}
+                                        </span>
                                       </div>
                                       <span
                                         className={`w-1.5 h-1.5 rounded-full shrink-0 ${

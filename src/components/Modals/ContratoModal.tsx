@@ -14,6 +14,7 @@ import {
   roundCurrency,
 } from '../../utils/enrollmentPricing';
 import { getStudentEnrollments } from '../../utils/studentEnrollments';
+import { getPlanPeriodLabel } from '../../utils/modalityPlans';
 
 interface ContratoModalProps {
   student: Student;
@@ -35,11 +36,11 @@ export function generateContractText(student: Student, company: CompanyData): st
   let text = company.contractTemplate;
 
   // Replacements
-  text = text.replace(/{{EMPRESA_RAZAO_SOCIAL}}/g, company.corporateName || 'Studio Ana Paula Rodrigues Pilates e Fisioterapia LTDA');
+  text = text.replace(/{{EMPRESA_RAZAO_SOCIAL}}/g, company.corporateName || company.tradeName || 'Studio Ana Paula Rodrigues');
   text = text.replace(/{{EMPRESA_NOME_FANTASIA}}/g, company.tradeName || 'Studio Ana Paula Rodrigues');
-  text = text.replace(/{{EMPRESA_CNPJ}}/g, company.cnpj || '38.452.190/0001-82');
-  text = text.replace(/{{EMPRESA_ENDERECO}}/g, company.address || 'Av. Paulista, 1842 - Conjunto 74');
-  text = text.replace(/{{EMPRESA_TELEFONE}}/g, company.phone || '(11) 98765-1234');
+  text = text.replace(/{{EMPRESA_CNPJ}}/g, company.cnpj || 'Não informado');
+  text = text.replace(/{{EMPRESA_ENDERECO}}/g, company.address || 'Endereço não informado');
+  text = text.replace(/{{EMPRESA_TELEFONE}}/g, company.phone || 'Não informado');
 
   text = text.replace(/{{NOME_ALUNO}}/g, student.name);
   text = text.replace(/{{CPF_ALUNO}}/g, student.cpf || 'Não cadastrado');
@@ -54,7 +55,15 @@ export function generateContractText(student: Student, company: CompanyData): st
 
   const modalidadesJoined =
     enrollments.length > 0
-      ? enrollments.map((e) => e.modalityName).join(' + ')
+      ? enrollments
+          .map((e) =>
+            e.isTrialClass
+              ? `${e.modalityName} (Aula Experimental - Sem custos)`
+              : e.planPeriod && e.planPeriod !== 'mensal'
+              ? `${e.modalityName} - Plano ${getPlanPeriodLabel(e.planPeriod)}`
+              : e.modalityName
+          )
+          .join(' + ')
       : 'Pilates em Aparelhos';
   const totalDaysWeek =
     enrollments.length > 0
@@ -62,7 +71,19 @@ export function generateContractText(student: Student, company: CompanyData): st
       : 2;
   const allDaysJoined =
     enrollments.length > 1
-      ? enrollments.map((e) => `${e.modalityName}: ${e.scheduleDays.join(', ')}`).join(' | ')
+      ? enrollments
+          .map((e) =>
+            e.isTrialClass
+              ? `${e.modalityName}: Aula Experimental em ${
+                  e.trialDate ? e.trialDate.split('-').reverse().join('/') : 'a definir'
+                }`
+              : `${e.modalityName}: ${e.scheduleDays.join(', ')}`
+          )
+          .join(' | ')
+      : enrollment?.isTrialClass
+      ? `Aula Experimental em ${
+          enrollment.trialDate ? enrollment.trialDate.split('-').reverse().join('/') : 'a definir'
+        }`
       : enrollment?.scheduleDays.join(', ') || 'A combinar';
   const allTimesJoined =
     enrollments.length > 1

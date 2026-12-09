@@ -9,8 +9,12 @@ import {
   AgendaClassSession,
   ClassStudentSlot,
   Expense,
-  ExpenseCategory
+  ExpenseCategory,
+  StudioUnitId,
+  MonthlyCommissionClosing,
+  CommissionOverridesMap
 } from '../types/studio';
+import { ALL_UNIT_IDS, getUnitStorageKey } from '../utils/units';
 
 export const INITIAL_COMPANY_DATA: CompanyData = {
   corporateName: 'Studio Ana Paula Rodrigues Pilates e Fisioterapia LTDA',
@@ -186,6 +190,7 @@ export const INITIAL_USERS: UserAccount[] = [
       'Visualizar DRE',
       'Fechar Comissões'
     ],
+    allowedUnits: [...ALL_UNIT_IDS],
     status: 'Ativo',
     createdAt: '2026-01-01'
   }
@@ -223,6 +228,66 @@ export const INITIAL_OPERATING_CONFIG: StudioOperatingConfig = {
   instructorCustomHours: {}
 };
 
+// UNIDADE 2 (2º CNPJ): Mesma marca/contrato base, com todos os cadastros operacionais zerados
+export const INITIAL_UNIT2_COMPANY_DATA: CompanyData = {
+  corporateName: '',
+  tradeName: 'Studio Ana Paula Rodrigues',
+  cnpj: '',
+  address: '',
+  phone: '',
+  email: '',
+  businessHours: INITIAL_COMPANY_DATA.businessHours,
+  contractTemplate: INITIAL_COMPANY_DATA.contractTemplate,
+};
+
+export const INITIAL_UNIT2_OPERATING_CONFIG: StudioOperatingConfig = {
+  defaultCapacity: 4,
+  studioHours: INITIAL_OPERATING_CONFIG.studioHours.map((day) => ({ ...day })),
+  instructorCustomHours: {},
+};
+
+export interface UnitInitialStateDefaults {
+  companyData: CompanyData;
+  students: Student[];
+  modalities: Modality[];
+  instructors: Instructor[];
+  agendaSessions: AgendaClassSession[];
+  operatingConfig: StudioOperatingConfig;
+  expenses: Expense[];
+  expenseCategories: ExpenseCategory[];
+  commissionClosings: MonthlyCommissionClosing[];
+  commissionOverrides: CommissionOverridesMap;
+}
+
+export function getInitialUnitDefaults(unitId: StudioUnitId): UnitInitialStateDefaults {
+  if (unitId === 'unidade-2') {
+    return {
+      companyData: INITIAL_UNIT2_COMPANY_DATA,
+      students: [],
+      modalities: [],
+      instructors: [],
+      agendaSessions: [],
+      operatingConfig: INITIAL_UNIT2_OPERATING_CONFIG,
+      expenses: [],
+      expenseCategories: [],
+      commissionClosings: [],
+      commissionOverrides: {},
+    };
+  }
+  return {
+    companyData: INITIAL_COMPANY_DATA,
+    students: INITIAL_STUDENTS,
+    modalities: INITIAL_MODALITIES,
+    instructors: INITIAL_INSTRUCTORS,
+    agendaSessions: INITIAL_AGENDA_SESSIONS,
+    operatingConfig: INITIAL_OPERATING_CONFIG,
+    expenses: INITIAL_EXPENSES,
+    expenseCategories: INITIAL_EXPENSE_CATEGORIES,
+    commissionClosings: [],
+    commissionOverrides: {},
+  };
+}
+
 // STORAGE KEY COM PREFIXO V3 PARA LIMPAR CONTAS E DADOS ANTIGOS NO NAVEGADOR E MOBILE
 const STORAGE_KEY = 'studio_anapaula_v3_';
 
@@ -242,4 +307,12 @@ export function setStudioData<T>(key: string, val: T): void {
   } catch (e) {
     console.error('Storage error:', e);
   }
+}
+
+export function getUnitStudioData<T>(unitId: StudioUnitId, key: string, defaultVal: T): T {
+  return getStudioData(getUnitStorageKey(unitId, key), defaultVal);
+}
+
+export function setUnitStudioData<T>(unitId: StudioUnitId, key: string, val: T): void {
+  setStudioData(getUnitStorageKey(unitId, key), val);
 }

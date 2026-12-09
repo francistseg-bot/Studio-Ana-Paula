@@ -12,6 +12,7 @@
         "passwordMasked": { "type": "string" },
         "role": { "type": "string" },
         "permissions": { "type": "array" },
+        "allowedUnits": { "type": "array" },
         "instructorId": { "type": "string" },
         "status": { "type": "string" },
         "createdAt": { "type": "string" }
@@ -56,7 +57,10 @@
         "id": { "type": "string" },
         "name": { "type": "string" },
         "billingType": { "type": "string" },
+        "daysPerWeek": { "type": "number" },
+        "packageClasses": { "type": "number" },
         "price": { "type": "number" },
+        "planPrices": { "type": "object" },
         "active": { "type": "boolean" }
       },
       "required": ["id", "name", "price"]
@@ -165,6 +169,38 @@
     "/settings/{settingId}": {
       "schema": "#/entities/StudioSetting",
       "description": "Configurações da empresa e horários de funcionamento."
+    },
+    "/u2_students/{studentId}": {
+      "schema": "#/entities/Student",
+      "description": "Cadastro completo de alunos da Unidade 2."
+    },
+    "/u2_instructors/{instructorId}": {
+      "schema": "#/entities/Instructor",
+      "description": "Professores e fisioterapeutas da Unidade 2."
+    },
+    "/u2_modalities/{modalityId}": {
+      "schema": "#/entities/Modality",
+      "description": "Modalidades e pacotes de serviços da Unidade 2."
+    },
+    "/u2_agendaSessions/{sessionId}": {
+      "schema": "#/entities/AgendaClassSession",
+      "description": "Agenda de atendimentos e sessões da Unidade 2."
+    },
+    "/u2_expenses/{expenseId}": {
+      "schema": "#/entities/Expense",
+      "description": "Contas a pagar e despesas financeiras da Unidade 2."
+    },
+    "/u2_expenseCategories/{categoryId}": {
+      "schema": "#/entities/ExpenseCategory",
+      "description": "Categorias de despesas da Unidade 2."
+    },
+    "/u2_commissionClosings/{closingId}": {
+      "schema": "#/entities/MonthlyCommissionClosing",
+      "description": "Fechamentos mensais de comissões da Unidade 2."
+    },
+    "/u2_settings/{settingId}": {
+      "schema": "#/entities/StudioSetting",
+      "description": "Configurações da empresa e horários de funcionamento da Unidade 2."
     }
   }
 }

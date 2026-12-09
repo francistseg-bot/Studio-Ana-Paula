@@ -54,6 +54,7 @@ import {
   CreateEvolutionInput,
   getSortedStudentEvolutions,
 } from '../../utils/studentEvolutions';
+import { getPlanPeriodLabel } from '../../utils/modalityPlans';
 
 interface StudentDetailViewProps {
   student: Student;
@@ -439,7 +440,7 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
         {/* Enrollments Cards */}
         {enrollments.length > 0 ? (
           <div className="space-y-3">
-            {enrollments.length > 1 && canViewFinancialInfo && (
+            {enrollments.length > 1 && canViewFinancialInfo && cycleSummary.billableCount > 0 && (
               <div className="p-3.5 rounded-xl bg-zinc-900 text-white flex items-center justify-between gap-3">
                 <div>
                   <span className="text-[10px] font-bold uppercase tracking-wider text-teal-400 block">
@@ -474,6 +475,7 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
             {enrollments.map((enr, index) => {
               const enrId = enr.id || `${student.id}__enr_${index}`;
               const billing = getEffectiveBillingStatus(enr, student.createdAt);
+              const isTrial = Boolean(enr.isTrialClass);
               const isPausedToday = isEnrollmentPausedOnDate(enr, todayIso);
               const hasScheduledPause = hasScheduledOrActivePause(enr, todayIso);
               const isPaid = billing.status === 'pago';
@@ -485,7 +487,9 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
                 <div
                   key={enrId}
                   className={`p-4 rounded-xl border space-y-2.5 ${
-                    isPausedToday
+                    isTrial
+                      ? 'bg-violet-50/50 border-violet-200'
+                      : isPausedToday
                       ? 'bg-sky-50/60 border-sky-200'
                       : 'bg-teal-50/50 border-teal-200/60'
                   }`}
@@ -493,16 +497,38 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
                   <div className="flex items-center justify-between border-b border-teal-200/60 pb-2">
                     <div>
                       <span className="text-[10px] font-bold uppercase text-teal-800 tracking-wider block">
-                        {enrollments.length > 1 ? `Matrícula ${index + 1} de ${enrollments.length}` : 'Matrícula Vinculada'}
+                        {isTrial
+                          ? 'Aula Experimental (Sem custos)'
+                          : enrollments.length > 1
+                          ? `Matrícula ${index + 1} de ${enrollments.length}`
+                          : 'Matrícula Vinculada'}
                       </span>
-                      <h4 className="text-sm font-bold text-zinc-900">
-                        {enr.modalityName}
-                      </h4>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="text-sm font-bold text-zinc-900">
+                          {enr.modalityName}
+                        </h4>
+                        {isTrial ? (
+                          <span className="px-2 py-0.5 rounded-md bg-violet-100 text-violet-900 border border-violet-200 text-[10px] font-bold">
+                            Experimental · Gratuita
+                          </span>
+                        ) : (
+                          enr.planPeriod &&
+                          enr.planPeriod !== 'mensal' && (
+                            <span className="px-2 py-0.5 rounded-md bg-teal-100 text-teal-900 border border-teal-200 text-[10px] font-bold">
+                              Plano {getPlanPeriodLabel(enr.planPeriod)}
+                            </span>
+                          )
+                        )}
+                      </div>
                     </div>
 
                     {canViewFinancialInfo && (
                       <div className="text-right">
-                        {isPausedToday ? (
+                        {isTrial ? (
+                          <span className="inline-block px-2.5 py-0.5 rounded text-[10px] font-bold bg-violet-100 text-violet-800">
+                            Sem custos (R$ 0,00)
+                          </span>
+                        ) : isPausedToday ? (
                           <span className="inline-block px-2.5 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800">
                             Matrícula Pausada no Período
                           </span>
@@ -554,118 +580,139 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-700">
-                    <div>
-                      <span className="text-zinc-500 block">Frequência Semanal:</span>
-                      <strong>{enr.daysPerWeek}x na semana</strong> ({enr.scheduleDays.join(', ')})
+                  {isTrial ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] text-zinc-700">
+                      <div>
+                        <span className="text-zinc-500 block">Data da Aula Experimental:</span>
+                        <strong className="font-mono text-violet-900">
+                          {formatIsoDateBr(enr.trialDate || enr.startDate)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block">Horário:</span>
+                        <strong className="font-mono text-violet-900">
+                          {enr.trialTime || enr.scheduleTime || '08:00'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block">Professor Responsável:</span>
+                        <strong>{formatEnrollmentInstructorsSummary(enr)}</strong>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-zinc-500 block">Horário da Aula:</span>
-                      {hasDistinctSlotTimesOrInstructors(enr) ? (
-                        <div className="flex flex-wrap gap-1 mt-0.5">
-                          {getEnrollmentSlots(enr).map((sl) => (
-                            <span
-                              key={sl.day}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-teal-200/80 text-[10px] font-mono text-zinc-800"
-                            >
-                              <strong>{sl.day.slice(0, 3)}</strong> {sl.time}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <strong className="font-mono">{enr.scheduleTime}</strong>
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-zinc-500 block">Professor Responsável:</span>
-                      <strong>{formatEnrollmentInstructorsSummary(enr)}</strong>
-                      {(() => {
-                        const shares = getEnrollmentInstructorShares(enr);
-                        if (shares.length <= 1) return null;
-                        return (
-                          <div className="mt-1 space-y-0.5">
-                            {shares.map((sh) => (
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-700">
+                      <div>
+                        <span className="text-zinc-500 block">Frequência Semanal:</span>
+                        <strong>{enr.daysPerWeek}x na semana</strong> ({enr.scheduleDays.join(', ')})
+                      </div>
+                      <div>
+                        <span className="text-zinc-500 block">Horário da Aula:</span>
+                        {hasDistinctSlotTimesOrInstructors(enr) ? (
+                          <div className="flex flex-wrap gap-1 mt-0.5">
+                            {getEnrollmentSlots(enr).map((sl) => (
                               <span
-                                key={sh.instructorId || sh.instructorName}
-                                className="block text-[10px] text-teal-800 font-medium"
+                                key={sl.day}
+                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-teal-200/80 text-[10px] font-mono text-zinc-800"
                               >
-                                {sh.instructorName}: {sh.slots.map((sl) => `${sl.day.slice(0, 3)} ${sl.time}`).join(', ')}
-                                {canViewFinancialInfo ? ` (${Math.round(sh.share * 100)}% da matrícula)` : ''}
+                                <strong>{sl.day.slice(0, 3)}</strong> {sl.time}
                               </span>
                             ))}
                           </div>
-                        );
-                      })()}
-                    </div>
-                    {canViewFinancialInfo ? (
+                        ) : (
+                          <strong className="font-mono">{enr.scheduleTime}</strong>
+                        )}
+                      </div>
                       <div>
-                        <span className="text-zinc-500 block">Valor da Mensalidade:</span>
-                        {hasEnrollmentRecurringDiscount(enr) ? (
-                          <div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <strong className="font-mono font-bold text-teal-900">
-                                R$ {getEnrollmentDiscountedFee(enr).toFixed(2)}
-                              </strong>
-                              <span className="line-through text-[10px] font-mono text-zinc-400">
-                                R$ {getEnrollmentOriginalFee(enr).toFixed(2)}
-                              </span>
-                              <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
-                                -{getEnrollmentRecurringDiscountPercent(enr)}%
-                                {enr.recurringDiscountReason ? ` (${enr.recurringDiscountReason})` : ''}
+                        <span className="text-zinc-500 block">Professor Responsável:</span>
+                        <strong>{formatEnrollmentInstructorsSummary(enr)}</strong>
+                        {(() => {
+                          const shares = getEnrollmentInstructorShares(enr);
+                          if (shares.length <= 1) return null;
+                          return (
+                            <div className="mt-1 space-y-0.5">
+                              {shares.map((sh) => (
+                                <span
+                                  key={sh.instructorId || sh.instructorName}
+                                  className="block text-[10px] text-teal-800 font-medium"
+                                >
+                                  {sh.instructorName}: {sh.slots.map((sl) => `${sl.day.slice(0, 3)} ${sl.time}`).join(', ')}
+                                  {canViewFinancialInfo ? ` (${Math.round(sh.share * 100)}% da matrícula)` : ''}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                      {canViewFinancialInfo ? (
+                        <div>
+                          <span className="text-zinc-500 block">Valor da Mensalidade:</span>
+                          {hasEnrollmentRecurringDiscount(enr) ? (
+                            <div>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <strong className="font-mono font-bold text-teal-900">
+                                  R$ {getEnrollmentDiscountedFee(enr).toFixed(2)}
+                                </strong>
+                                <span className="line-through text-[10px] font-mono text-zinc-400">
+                                  R$ {getEnrollmentOriginalFee(enr).toFixed(2)}
+                                </span>
+                                <span className="text-[10px] font-bold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
+                                  -{getEnrollmentRecurringDiscountPercent(enr)}%
+                                  {enr.recurringDiscountReason ? ` (${enr.recurringDiscountReason})` : ''}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-zinc-600 block">
+                                Venc. todo dia {enr.dueDay}
                               </span>
                             </div>
-                            <span className="text-[10px] text-zinc-600 block">
-                              Venc. todo dia {enr.dueDay}
-                            </span>
-                          </div>
-                        ) : (
-                          <strong className="font-mono font-bold text-teal-900">
-                            R$ {getEnrollmentOriginalFee(enr).toFixed(2)} (Venc. todo dia {enr.dueDay})
-                          </strong>
-                        )}
-                        {isPaid &&
-                          billing.effectivePaidAmount !== undefined &&
-                          billing.effectivePaidAmount < getEnrollmentDiscountedFee(enr) && (
-                            <span className="block text-[10px] text-emerald-800 font-semibold mt-0.5">
-                              Quitado com desconto adicional: R$ {billing.effectivePaidAmount.toFixed(2)} (-R$ {(getEnrollmentOriginalFee(enr) - billing.effectivePaidAmount).toFixed(2)} total)
+                          ) : (
+                            <strong className="font-mono font-bold text-teal-900">
+                              R$ {getEnrollmentOriginalFee(enr).toFixed(2)} (Venc. todo dia {enr.dueDay})
+                            </strong>
+                          )}
+                          {isPaid &&
+                            billing.effectivePaidAmount !== undefined &&
+                            billing.effectivePaidAmount < getEnrollmentDiscountedFee(enr) && (
+                              <span className="block text-[10px] text-emerald-800 font-semibold mt-0.5">
+                                Quitado com desconto adicional: R$ {billing.effectivePaidAmount.toFixed(2)} (-R$ {(getEnrollmentOriginalFee(enr) - billing.effectivePaidAmount).toFixed(2)} total)
+                              </span>
+                            )}
+                          {isPaid && billing.paymentMethod && (
+                            <span className="inline-block text-[10px] text-teal-800 bg-white border border-teal-200 px-1.5 py-0.5 rounded font-semibold mt-1">
+                              Forma de pgto: {billing.paymentMethod}
                             </span>
                           )}
-                        {isPaid && billing.paymentMethod && (
-                          <span className="inline-block text-[10px] text-teal-800 bg-white border border-teal-200 px-1.5 py-0.5 rounded font-semibold mt-1">
-                            Forma de pgto: {billing.paymentMethod}
-                          </span>
-                        )}
-                      </div>
-                    ) : (
-                      <div>
-                        <span className="text-zinc-500 block">Início na Agenda:</span>
-                        <strong className="font-mono text-zinc-800">
-                          {enr.startDate
-                            ? enr.startDate.split('-').reverse().join('/')
-                            : 'Ativa na grade'}
-                        </strong>
-                      </div>
-                    )}
-
-                    {tenure && (
-                      <div className="col-span-2 pt-1 border-t border-teal-200/50 flex items-center justify-between flex-wrap gap-2">
+                        </div>
+                      ) : (
                         <div>
-                          <span className="text-zinc-500 block">Tempo nesta Matrícula:</span>
-                          <span className="inline-flex items-center gap-1 font-bold text-teal-900 mt-0.5">
-                            <Clock className="w-3 h-3 text-teal-700" />
-                            <span>{tenure.label}</span>
-                          </span>
+                          <span className="text-zinc-500 block">Início na Agenda:</span>
+                          <strong className="font-mono text-zinc-800">
+                            {enr.startDate
+                              ? enr.startDate.split('-').reverse().join('/')
+                              : 'Ativa na grade'}
+                          </strong>
                         </div>
-                        <div className="text-right">
-                          <span className="text-zinc-500 block">Início da Matrícula:</span>
-                          <strong className="font-mono text-zinc-800">{tenure.startFormatted}</strong>
+                      )}
+
+                      {tenure && (
+                        <div className="col-span-2 pt-1 border-t border-teal-200/50 flex items-center justify-between flex-wrap gap-2">
+                          <div>
+                            <span className="text-zinc-500 block">Tempo nesta Matrícula:</span>
+                            <span className="inline-flex items-center gap-1 font-bold text-teal-900 mt-0.5">
+                              <Clock className="w-3 h-3 text-teal-700" />
+                              <span>{tenure.label}</span>
+                            </span>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-zinc-500 block">Início da Matrícula:</span>
+                            <strong className="font-mono text-zinc-800">{tenure.startFormatted}</strong>
+                          </div>
                         </div>
-                      </div>
-                    )}
-                  </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Toggle Payment Action */}
-                  {canViewFinancialInfo && canManagePayments && (
+                  {!isTrial && canViewFinancialInfo && canManagePayments && (
                     <div className="pt-2 border-t border-teal-200/60 flex items-center justify-between">
                       <span className="text-[11px] text-zinc-600">
                         Status financeiro deste mês:

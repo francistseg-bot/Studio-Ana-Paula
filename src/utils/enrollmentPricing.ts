@@ -5,7 +5,7 @@ export function roundCurrency(value: number): number {
 }
 
 export function getEnrollmentOriginalFee(enrollment?: Enrollment | null): number {
-  if (!enrollment) return 0;
+  if (!enrollment || enrollment.isTrialClass) return 0;
   return roundCurrency(Math.max(0, enrollment.monthlyFee || 0));
 }
 
@@ -49,7 +49,7 @@ export function getEnrollmentCommissionBaseFee(enrollment?: Enrollment | null): 
  * Valor efetivamente recebido quando a mensalidade está quitada.
  */
 export function getEnrollmentPaidAmount(enrollment?: Enrollment | null): number {
-  if (!enrollment) return 0;
+  if (!enrollment || enrollment.isTrialClass) return 0;
   if (enrollment.effectivePaidAmount !== undefined && enrollment.effectivePaidAmount !== null) {
     return roundCurrency(Math.max(0, enrollment.effectivePaidAmount));
   }

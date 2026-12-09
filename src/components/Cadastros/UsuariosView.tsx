@@ -7,20 +7,27 @@ import {
   Edit3,
   X,
   Calendar,
-  Eye
+  Eye,
+  Building2,
+  Check
 } from 'lucide-react';
-import { Instructor, UserAccount, UserRole } from '../../types/studio';
+import { Instructor, StudioUnitId, UserAccount, UserRole } from '../../types/studio';
 import {
   AVAILABLE_PERMISSIONS,
   ALL_PERMISSION_IDS,
   canViewMultipleAgendas,
+  getAllowedUnitsForUser,
   hasFullAccess,
+  isMasterAdmin,
   resolveUserInstructor,
 } from '../../utils/permissions';
+import { ALL_UNIT_IDS, STUDIO_UNITS, getUnitLabel } from '../../utils/units';
 
 interface UsuariosViewProps {
   users: UserAccount[];
   instructors?: Instructor[];
+  currentUser?: UserAccount | null;
+  activeUnit?: StudioUnitId;
   onAddUser: (user: UserAccount) => void;
   onUpdateUser: (user: UserAccount) => void;
   onDeleteUser: (userId: string) => void;
@@ -30,6 +37,8 @@ interface UsuariosViewProps {
 export const UsuariosView: React.FC<UsuariosViewProps> = ({
   users,
   instructors = [],
+  currentUser,
+  activeUnit = 'unidade-1',
   onAddUser,
   onUpdateUser,
   onDeleteUser,
@@ -38,12 +47,22 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
 
+  const actorAllowedUnits = currentUser ? getAllowedUnitsForUser(currentUser) : [...ALL_UNIT_IDS];
+  const visibleUsers = isMasterAdmin(currentUser)
+    ? users
+    : users.filter((u) => {
+        if (isMasterAdmin(u)) return false;
+        const uUnits = getAllowedUnitsForUser(u);
+        return uUnits.some((unitId) => actorAllowedUnits.includes(unitId));
+      });
+
   // Form state
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [role, setRole] = useState<UserRole>('Recepcionista');
   const [linkedInstructorId, setLinkedInstructorId] = useState<string>('');
+  const [allowedUnits, setAllowedUnits] = useState<StudioUnitId[]>([activeUnit]);
   const [selectedPermissions, setSelectedPermissions] = useState<string[]>([
     'Visualizar Visão Geral',
     'Gerenciar Alunos',
@@ -63,6 +82,7 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
     setPassword('');
     setRole('Recepcionista');
     setLinkedInstructorId('');
+    setAllowedUnits([actorAllowedUnits.includes(activeUnit) ? activeUnit : (actorAllowedUnits[0] || 'unidade-1')]);
     setSelectedPermissions([
       'Visualizar Visão Geral',
       'Gerenciar Alunos',
@@ -80,6 +100,7 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
     setPassword(''); // deixa vazio se não for alterar
     setRole(user.role);
     setLinkedInstructorId(user.instructorId || '');
+    setAllowedUnits(getAllowedUnitsForUser(user));
     const normalizedPerms = (user.permissions || []).map((p) =>
       p === 'Gerenciar Modalidades' ? 'Editar Modalidades' : p
     );
@@ -96,6 +117,20 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
 
     setSelectedPermissions(Array.from(new Set(finalPerms)));
     setIsModalOpen(true);
+  };
+
+  const toggleAllowedUnit = (unitId: StudioUnitId) => {
+    if (editingUser && isMasterAdmin(editingUser)) return;
+    if (!actorAllowedUnits.includes(unitId)) return;
+
+    setAllowedUnits((prev) => {
+      if (prev.includes(unitId)) {
+        // Exige ao menos 1 unidade selecionada
+        if (prev.length <= 1) return prev;
+        return prev.filter((u) => u !== unitId);
+      }
+      return [...prev, unitId];
+    });
   };
 
   const togglePermission = (permId: string) => {
@@ -216,6 +251,13 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
     e.preventDefault();
     if (!name.trim() || !email.trim()) return;
 
+    const effectiveUnits: StudioUnitId[] =
+      editingUser && isMasterAdmin(editingUser)
+        ? [...ALL_UNIT_IDS]
+        : allowedUnits.length > 0
+        ? allowedUnits
+        : [activeUnit];
+
     // Limpa flag auxiliar caso já seja instrutor ou tenha instructorId vinculado
     const cleanedPermissions = selectedPermissions.filter((p) => {
       if (p === 'Restringir à Própria Agenda') {
@@ -233,6 +275,7 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
         passwordMasked: '••••••••',
         role,
         permissions: cleanedPermissions,
+        allowedUnits: effectiveUnits,
         instructorId: linkedInstructorId || undefined,
       };
       onUpdateUser(updated);
@@ -246,6 +289,7 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
         passwordMasked: '••••••••',
         role,
         permissions: cleanedPermissions,
+        allowedUnits: effectiveUnits,
         instructorId: linkedInstructorId || undefined,
         status: 'Ativo',
         createdAt: new Date().toISOString().split('T')[0],
@@ -288,9 +332,9 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
       <div className="bg-white rounded-2xl border border-zinc-200 shadow-2xs overflow-hidden">
         <div className="p-4 border-b border-zinc-100 flex items-center justify-between text-xs text-zinc-500">
           <span className="font-semibold text-zinc-800">
-            {users.length} usuários cadastrados
+            {visibleUsers.length} usuário(s) cadastrado(s)
           </span>
-          <span>Acesso individual seguro por perfil</span>
+          <span>Controle de unidades e acesso individual por perfil</span>
         </div>
 
         <div className="overflow-x-auto">
@@ -299,6 +343,7 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
               <tr className="bg-zinc-50/80 border-b border-zinc-200 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
                 <th className="px-4 py-3">Usuário / Nome</th>
                 <th className="px-4 py-3">E-mail de Login</th>
+                <th className="px-4 py-3">Unidade / Operação</th>
                 <th className="px-4 py-3">Perfil / Escopo de Agenda</th>
                 <th className="px-4 py-3">Permissões de Acesso</th>
                 <th className="px-4 py-3 text-center">Status</th>
@@ -306,9 +351,11 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100">
-              {users.map((user) => {
+              {visibleUsers.map((user) => {
                 const isOwnAgendaOnly = !canViewMultipleAgendas(user);
                 const resolvedInst = resolveUserInstructor(user, instructors);
+                const userUnits = getAllowedUnitsForUser(user);
+                const isTargetMaster = isMasterAdmin(user);
                 const visiblePerms = (user.permissions || []).filter(
                   (p) => p !== 'Restringir à Própria Agenda'
                 );
@@ -326,6 +373,24 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
 
                     <td className="px-4 py-3.5 font-mono text-zinc-600">
                       {user.email}
+                    </td>
+
+                    <td className="px-4 py-3.5">
+                      <div className="flex flex-wrap gap-1">
+                        {userUnits.map((unitId) => (
+                          <span
+                            key={unitId}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                              unitId === 'unidade-2'
+                                ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                : 'bg-teal-50 text-teal-800 border-teal-200'
+                            }`}
+                          >
+                            <Building2 className="w-2.5 h-2.5" />
+                            <span>{getUnitLabel(unitId)}</span>
+                          </span>
+                        ))}
+                      </div>
                     </td>
 
                     <td className="px-4 py-3.5">
@@ -388,26 +453,30 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
                           <Edit3 className="w-4 h-4" />
                         </button>
 
-                        {/* Botão de Toggle Status */}
-                        <button
-                          onClick={() => onToggleUserStatus(user.id)}
-                          className="text-[11px] font-medium px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 transition-colors"
-                        >
-                          {user.status === 'Ativo' ? 'Desativar' : 'Ativar'}
-                        </button>
+                        {!isTargetMaster && (
+                          <>
+                            {/* Botão de Toggle Status */}
+                            <button
+                              onClick={() => onToggleUserStatus(user.id)}
+                              className="text-[11px] font-medium px-2 py-1 rounded bg-zinc-100 hover:bg-zinc-200 text-zinc-700 transition-colors"
+                            >
+                              {user.status === 'Ativo' ? 'Desativar' : 'Ativar'}
+                            </button>
 
-                        {/* Botão de Exclusão */}
-                        <button
-                          onClick={() => {
-                            if (confirm(`Deseja realmente excluir o usuário ${user.name}?`)) {
-                              onDeleteUser(user.id);
-                            }
-                          }}
-                          className="p-1.5 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                          title="Excluir Usuário"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                            {/* Botão de Exclusão */}
+                            <button
+                              onClick={() => {
+                                if (confirm(`Deseja realmente excluir o usuário ${user.name}?`)) {
+                                  onDeleteUser(user.id);
+                                }
+                              }}
+                              className="p-1.5 text-zinc-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
+                              title="Excluir Usuário"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -504,6 +573,81 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
                   <option value="Fisioterapeuta / Instrutor">Fisioterapeuta / Instrutor (Alunos e Evolução Clínica)</option>
                   <option value="Financeiro">Financeiro (Mensalidades e Relatórios)</option>
                 </select>
+              </div>
+
+              {/* Seleção de Unidade / Operação que o Usuário pode visualizar */}
+              <div className="p-3.5 rounded-xl bg-zinc-50 border border-zinc-200 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-bold text-zinc-900 text-xs">
+                    <Building2 className="w-4 h-4 text-teal-700" />
+                    <span>Unidade / Operação que pode visualizar *</span>
+                  </div>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-zinc-200/70 text-zinc-800">
+                    {allowedUnits.length > 1
+                      ? 'Ambas as Unidades'
+                      : `Apenas ${getUnitLabel(allowedUnits[0] || 'unidade-1')}`}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {STUDIO_UNITS.map((unit) => {
+                    const isMasterTarget = Boolean(editingUser && isMasterAdmin(editingUser));
+                    const isPermittedForActor = actorAllowedUnits.includes(unit.id);
+                    const isChecked = isMasterTarget ? true : allowedUnits.includes(unit.id);
+                    const isUnit2 = unit.id === 'unidade-2';
+                    const isDisabled = isMasterTarget || !isPermittedForActor;
+
+                    return (
+                      <button
+                        key={unit.id}
+                        type="button"
+                        disabled={isDisabled}
+                        onClick={() => toggleAllowedUnit(unit.id)}
+                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start justify-between gap-2 ${
+                          isChecked
+                            ? isUnit2
+                              ? 'bg-indigo-50 border-indigo-400 text-indigo-950 shadow-2xs'
+                              : 'bg-teal-50 border-teal-400 text-teal-950 shadow-2xs'
+                            : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-100/60'
+                        } ${isDisabled ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <div>
+                          <div className="font-bold text-[11px] flex items-center gap-1.5">
+                            <Building2
+                              className={`w-3.5 h-3.5 ${
+                                isChecked
+                                  ? isUnit2
+                                    ? 'text-indigo-700'
+                                    : 'text-teal-700'
+                                  : 'text-zinc-400'
+                              }`}
+                            />
+                            <span>{unit.label}</span>
+                          </div>
+                          <p className="text-[10px] text-zinc-500 mt-0.5 leading-tight">
+                            {unit.subtitle}
+                          </p>
+                        </div>
+                        <span
+                          className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 mt-0.5 ${
+                            isChecked
+                              ? isUnit2
+                                ? 'bg-indigo-600 border-indigo-600 text-white'
+                                : 'bg-teal-600 border-teal-600 text-white'
+                              : 'bg-white border-zinc-300'
+                          }`}
+                        >
+                          {isChecked && <Check className="w-3 h-3" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-zinc-500">
+                  {editingUser && isMasterAdmin(editingUser)
+                    ? 'A conta Administrador Master mantém acesso permanente às duas unidades.'
+                    : 'Se apenas uma unidade estiver marcada, o usuário entrará direto nela após o login e não verá os dados da outra.'}
+                </p>
               </div>
 
               {/* Escopo de Visualização da Agenda do Instrutor / Restrição de Outros Professores */}

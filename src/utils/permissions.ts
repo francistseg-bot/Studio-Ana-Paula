@@ -1,6 +1,7 @@
-import { Instructor, MainNavigation, Student, UserAccount } from '../types/studio';
+import { Instructor, MainNavigation, Student, StudioUnitId, UserAccount } from '../types/studio';
 import { getInstructorShareForEnrollment } from './enrollmentSchedule';
 import { getStudentEnrollments } from './studentEnrollments';
+import { ALL_UNIT_IDS } from './units';
 
 export interface PermissionDefinition {
   id: string;
@@ -97,6 +98,44 @@ export function hasFullAccess(user?: UserAccount | null): boolean {
   if (!user || user.status !== 'Ativo') return false;
   if (isMasterAdmin(user)) return true;
   return (user.permissions || []).includes('Acesso Total');
+}
+
+export function getAllowedUnitsForUser(user?: UserAccount | null): StudioUnitId[] {
+  if (!user || user.status !== 'Ativo') return [];
+  if (isMasterAdmin(user)) return [...ALL_UNIT_IDS];
+
+  const configured = Array.isArray(user.allowedUnits)
+    ? user.allowedUnits.filter((u): u is StudioUnitId => ALL_UNIT_IDS.includes(u))
+    : [];
+
+  if (configured.length > 0) {
+    return Array.from(new Set(configured));
+  }
+
+  // Retrocompatibilidade para contas legadas sem campo allowedUnits configurado
+  if (hasFullAccess(user)) {
+    return [...ALL_UNIT_IDS];
+  }
+
+  return ['unidade-1'];
+}
+
+export function canAccessUnit(
+  user: UserAccount | null | undefined,
+  unitId: StudioUnitId
+): boolean {
+  return getAllowedUnitsForUser(user).includes(unitId);
+}
+
+export function getDefaultUnitForUser(
+  user?: UserAccount | null,
+  preferredUnit?: StudioUnitId
+): StudioUnitId {
+  const allowed = getAllowedUnitsForUser(user);
+  if (preferredUnit && allowed.includes(preferredUnit)) {
+    return preferredUnit;
+  }
+  return allowed[0] || 'unidade-1';
 }
 
 export function hasAnyPermission(

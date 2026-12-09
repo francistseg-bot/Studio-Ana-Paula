@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Building2, 
   FileText, 
@@ -17,15 +17,21 @@ import { INITIAL_COMPANY_DATA } from '../../data/studioData';
 
 interface EmpresaViewProps {
   companyData: CompanyData;
+  activeUnitLabel?: string;
   onSaveCompanyData: (updated: CompanyData) => void;
 }
 
 export const EmpresaView: React.FC<EmpresaViewProps> = ({
   companyData,
+  activeUnitLabel = 'Unidade 1',
   onSaveCompanyData,
 }) => {
   const [formData, setFormData] = useState<CompanyData>(companyData);
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  useEffect(() => {
+    setFormData(companyData);
+  }, [companyData]);
 
   const handleChange = (field: keyof CompanyData, value: string) => {
     setFormData(prev => ({ ...prev, [field]: value }));
@@ -84,13 +90,13 @@ export const EmpresaView: React.FC<EmpresaViewProps> = ({
         <div>
           <div className="flex items-center gap-2 text-xs font-semibold text-teal-700 mb-1">
             <Building2 className="w-4 h-4" />
-            <span>2.1 Cadastros / Dados da Empresa</span>
+            <span>2.1 Cadastros / Dados da Empresa · {activeUnitLabel}</span>
           </div>
           <h2 className="text-xl font-bold text-zinc-900">
-            Dados Cadastrais da Empresa & Modelo de Contrato
+            Dados Cadastrais da Empresa & Modelo de Contrato ({activeUnitLabel})
           </h2>
           <p className="text-xs text-zinc-500">
-            Configure a Razão Social, CNPJ, horários e edite o modelo padrão de contrato emitido para os alunos
+            Configure a Razão Social, CNPJ, horários e edite o modelo padrão de contrato exclusivo da {activeUnitLabel}
           </p>
         </div>
 

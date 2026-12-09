@@ -151,6 +151,9 @@ export function isEnrollmentActiveInPeriod(
   year: number,
   studentCreatedAt?: string
 ): boolean {
+  if (enrollment.isTrialClass) {
+    return false;
+  }
   const periodKey = getPeriodKey(month, year);
   const existingRecord = enrollment.monthlyPayments?.[periodKey];
   if (existingRecord?.status === 'em_dia') {
@@ -245,6 +248,20 @@ export function getEffectiveBillingStatusForPeriod(
 ): BillingEvaluation {
   const todayIso = toLocalIsoDate(referenceDate);
   const periodKey = getPeriodKey(month, year);
+
+  if (enrollment.isTrialClass) {
+    return {
+      status: 'pago',
+      dueDateIso: enrollment.trialDate || todayIso,
+      isDueToday: false,
+      daysUntilDue: 0,
+      daysOverdue: 0,
+      periodKey,
+      effectivePaidAmount: 0,
+      discountAmount: 0,
+    };
+  }
+
   const dueDateIso = getPeriodDueDateIso(enrollment.dueDay, month, year);
   const record = getMonthlyPaymentRecordForPeriod(enrollment, month, year, referenceDate);
 

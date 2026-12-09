@@ -1,3 +1,5 @@
+export type StudioUnitId = 'unidade-1' | 'unidade-2';
+
 export type UserRole = 'Administrador' | 'Recepcionista' | 'Fisioterapeuta / Instrutor' | 'Financeiro';
 
 export interface UserAccount {
@@ -8,12 +10,22 @@ export interface UserAccount {
   passwordMasked?: string;
   role: UserRole;
   permissions: string[];
+  allowedUnits?: StudioUnitId[]; // Unidades / Operações autorizadas ('unidade-1', 'unidade-2')
   instructorId?: string;
   status: 'Ativo' | 'Inativo';
   createdAt: string;
 }
 
 export type BillingType = 'mensalidade' | 'aula_avulsa' | 'pacote' | 'reposicao';
+
+export type ModalityPlanPeriod = 'mensal' | 'trimestral' | 'semestral' | 'anual';
+
+export interface ModalityPlanPrices {
+  mensal?: number;
+  trimestral?: number;
+  semestral?: number;
+  anual?: number;
+}
 
 export interface Modality {
   id: string;
@@ -22,6 +34,7 @@ export interface Modality {
   daysPerWeek: number; // 1, 2, 3, 4, 5 ou 0 para avulsa/pacote/reposicao
   packageClasses?: number; // Quantidade de aulas/atendimentos quando for pacote
   price: number;
+  planPrices?: ModalityPlanPrices; // Valores editáveis por plano (Mensal, Trimestral, Semestral, Anual)
   additionalTeacherFee?: number; // Valor adicional na comissão do professor quando for aula de reposição de outro professor
   description: string;
   active: boolean;
@@ -57,7 +70,8 @@ export interface Enrollment {
   instructorId: string;
   instructorName: string;
   scheduleSlots?: EnrollmentScheduleSlot[]; // Grade detalhada por dia (horários e professores distintos)
-  monthlyFee: number; // Valor original integral da modalidade (sempre base para comissão do professor)
+  planPeriod?: ModalityPlanPeriod; // Plano escolhido pelo aluno (Mensal, Trimestral, Semestral, Anual)
+  monthlyFee: number; // Valor original integral da modalidade/plano escolhido (sempre base para comissão do professor)
   hasRecurringDiscount?: boolean; // Flag de desconto recorrente na matrícula (ex: indicação / família)
   recurringDiscountPercent?: number; // Percentual de desconto recorrente (padrão 5%)
   recurringDiscountReason?: string; // Motivo do desconto recorrente (ex: Indicação, Plano Família)
@@ -72,6 +86,11 @@ export interface Enrollment {
   pauseStartDate?: string; // YYYY-MM-DD: início do período de pausa da matrícula
   pauseEndDate?: string;   // YYYY-MM-DD: término do período de pausa da matrícula
   pauseReason?: string;    // Motivo opcional da pausa
+  isTrialClass?: boolean; // Aula Experimental (sem custos, agendamento pontual)
+  trialDate?: string; // YYYY-MM-DD da aula experimental
+  trialTime?: string; // HH:MM da aula experimental
+  trialInstructorId?: string; // Professor responsável pela aula experimental
+  trialInstructorName?: string; // Nome do professor responsável pela aula experimental
 }
 
 export interface CompanyData {
@@ -215,6 +234,7 @@ export interface ClassStudentSlot {
   modalityName?: string;
   attendanceStatus: AttendanceStatus;
   isReplacement?: boolean; // Se é aula de reposição
+  isTrial?: boolean; // Aula Experimental (sem custos)
   originalInstructorId?: string; // Professor de origem do aluno
   originalInstructorName?: string;
   additionalCommissionPaid?: number; // Valor adicional na comissão caso seja outro professor
