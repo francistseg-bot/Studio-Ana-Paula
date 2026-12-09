@@ -48,10 +48,10 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
 
   const actorAllowedUnits = currentUser ? getAllowedUnitsForUser(currentUser) : [...ALL_UNIT_IDS];
-  const visibleUsers = isMasterAdmin(currentUser)
+  const actorHasFullAccess = hasFullAccess(currentUser);
+  const visibleUsers = actorHasFullAccess
     ? users
     : users.filter((u) => {
-        if (isMasterAdmin(u)) return false;
         const uUnits = getAllowedUnitsForUser(u);
         return uUnits.some((unitId) => actorAllowedUnits.includes(unitId));
       });
@@ -445,13 +445,15 @@ export const UsuariosView: React.FC<UsuariosViewProps> = ({
                     <td className="px-4 py-3.5 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         {/* Botão de Edição */}
-                        <button
-                          onClick={() => handleOpenEdit(user)}
-                          className="p-1.5 text-zinc-600 hover:text-teal-700 hover:bg-teal-50 rounded-lg transition-colors"
-                          title="Editar Usuário e Permissões"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
+                        {(!isTargetMaster || actorHasFullAccess) && (
+                          <button
+                            onClick={() => handleOpenEdit(user)}
+                            className="p-1.5 text-zinc-600 hover:text-teal-700 hover:bg-teal-50 rounded-lg transition-colors"
+                            title="Editar Usuário e Permissões"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        )}
 
                         {!isTargetMaster && (
                           <>

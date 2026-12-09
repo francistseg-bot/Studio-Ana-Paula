@@ -148,11 +148,12 @@ export default function App() {
     // Garante que a conta do Administrador Master oficial esteja sempre ativa com acesso a ambas as unidades
     const saved = getStudioData('users', INITIAL_USERS);
     const masterAccount = saved?.find(
-      (u: UserAccount) => u.email.trim().toLowerCase() === 'admin@studioanapaula.com.br' && (u.password === 'admin' || u.password === 'admin123')
+      (u: UserAccount) => u.email.trim().toLowerCase() === 'admin@studioanapaula.com.br'
     );
     if (!masterAccount) {
-      setStudioData('users', INITIAL_USERS);
-      return INITIAL_USERS;
+      const merged = [INITIAL_USERS[0], ...(Array.isArray(saved) ? saved : [])];
+      setStudioData('users', merged);
+      return merged;
     }
     return saved;
   });

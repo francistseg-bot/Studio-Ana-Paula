@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   LayoutDashboard, 
   FolderPlus, 
@@ -10,13 +10,13 @@ import {
   ChevronRight,
   Menu,
   X,
-  Sparkles,
   Calendar,
   DollarSign,
   XCircle,
   CheckCircle2,
   LogOut,
-  Building2
+  Building2,
+  Wallet
 } from 'lucide-react';
 import { MainNavigation, StudioUnitId, UserAccount } from '../types/studio';
 import { canAccessTab } from '../utils/permissions';
@@ -35,11 +35,26 @@ interface SidebarProps {
   companyCnpj?: string;
 }
 
+interface SidebarRootVisibility {
+  m1: boolean;
+  m2: boolean;
+  m3: boolean;
+  m4: boolean;
+}
+
+const SIDEBAR_SECTIONS_STORAGE_KEY = 'studio_sidebar_root_sections_v1';
+
+const DEFAULT_SIDEBAR_VISIBILITY: SidebarRootVisibility = {
+  m1: true,
+  m2: true,
+  m3: true,
+  m4: true,
+};
+
 export const Sidebar: React.FC<SidebarProps> = ({
   currentTab,
   onSelectTab,
   activeStudentsCount,
-  inactiveStudentsCount,
   currentUser,
   onLogout,
   activeUnit,
@@ -47,12 +62,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectUnit,
   companyCnpj,
 }) => {
-  const [isCadastrosOpen, setIsCadastrosOpen] = useState(true);
+  const [openMenus, setOpenMenus] = useState<SidebarRootVisibility>(() => {
+    try {
+      const raw = localStorage.getItem(SIDEBAR_SECTIONS_STORAGE_KEY);
+      if (!raw) return DEFAULT_SIDEBAR_VISIBILITY;
+      const parsed = JSON.parse(raw) as Partial<SidebarRootVisibility>;
+      return {
+        m1: parsed.m1 ?? true,
+        m2: parsed.m2 ?? true,
+        m3: parsed.m3 ?? true,
+        m4: parsed.m4 ?? true,
+      };
+    } catch {
+      return DEFAULT_SIDEBAR_VISIBILITY;
+    }
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SIDEBAR_SECTIONS_STORAGE_KEY, JSON.stringify(openMenus));
+    } catch {
+      // Ignora falha de armazenamento local
+    }
+  }, [openMenus]);
+
+  const toggleRootMenu = (key: keyof SidebarRootVisibility) => {
+    setOpenMenus((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
   const activeUnitDef = getUnitDefinition(activeUnit);
   const canSwitchUnits = allowedUnits.length > 1;
 
   const isCadastrosActive = currentTab.startsWith('cadastros-');
+  const isFinanceiroActive = currentTab.startsWith('financeiro-');
 
   const canDashboard = canAccessTab(currentUser, 'dashboard');
   const canEmpresa = canAccessTab(currentUser, 'cadastros-empresa');
@@ -133,12 +176,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Desktop & Mobile Drawer Sidebar */}
       <aside className={`
-        fixed top-0 bottom-0 left-0 z-50 w-72 bg-zinc-950 border-r border-zinc-800 flex flex-col justify-between transition-transform duration-200 ease-in-out
+        fixed top-0 bottom-0 left-0 z-50 w-72 bg-zinc-950 border-r border-zinc-800 flex flex-col overflow-hidden transition-transform duration-200 ease-in-out
         ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
       `}>
         
-        {/* Top: Brand Logo & Title */}
-        <div>
+        {/* Top: Brand Logo & Title (Fixed) */}
+        <div className="shrink-0">
           <div className="p-5 border-b border-zinc-800/80 flex items-center gap-3 bg-zinc-950">
             <div className="relative shrink-0">
               <img
@@ -240,264 +283,378 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             )}
           </div>
+        </div>
 
-          {/* Navigation Links */}
-          <nav className="p-4 space-y-1 text-xs">
-            
-            <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-              Navegação Principal
+        {/* Navigation Links (Scrollable area so all menus including 4.4 DRE remain reachable) */}
+        <nav
+          aria-label="Menu principal"
+          className="flex-1 min-h-0 overflow-y-auto p-3.5 pb-6 space-y-1.5 text-xs [scrollbar-width:thin] [scrollbar-color:#3f3f46_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-zinc-700 hover:[&::-webkit-scrollbar-thumb]:bg-zinc-500 [&::-webkit-scrollbar-track]:bg-transparent"
+        >
+          <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+            Navegação Principal
+          </div>
+
+          {/* 1. Visão Geral (Menu Raiz 1 com botão de esconder) */}
+          {canDashboard && (
+            <div>
+              {openMenus.m1 ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSelect('dashboard')}
+                    className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2.5 rounded-xl font-medium transition-colors text-left ${
+                      currentTab === 'dashboard'
+                        ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
+                        : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <LayoutDashboard className={`w-4 h-4 shrink-0 ${currentTab === 'dashboard' ? 'text-teal-400' : 'text-zinc-400'}`} />
+                      <span className="truncate">1. Visão Geral</span>
+                    </div>
+                    <span className="text-[10px] text-teal-400 font-mono font-bold bg-teal-950/60 px-1.5 py-0.5 rounded border border-teal-800/40 shrink-0">
+                      Hub
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleRootMenu('m1')}
+                    title="Esconder menu 1. Visão Geral"
+                    aria-label="Esconder menu 1. Visão Geral"
+                    className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-900 transition-colors shrink-0 cursor-pointer"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => toggleRootMenu('m1')}
+                  title="Mostrar menu 1. Visão Geral"
+                  className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-[11px] font-medium transition-colors text-left cursor-pointer ${
+                    currentTab === 'dashboard'
+                      ? 'bg-zinc-900/90 text-teal-300 border border-teal-500/20'
+                      : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+                    <span>1. Visão Geral</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px]">
+                    <span>Mostrar</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </div>
+                </button>
+              )}
             </div>
+          )}
 
-            {/* 1. Visão Geral (Dashboard) */}
-            {canDashboard && (
+          {/* 2. Cadastros (Menu Raiz 2 com botão de esconder) */}
+          {hasAnyCadastro && (
+            <div className="pt-1">
               <button
-                onClick={() => handleSelect('dashboard')}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
-                  currentTab === 'dashboard'
-                    ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
-                    : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                type="button"
+                onClick={() => toggleRootMenu('m2')}
+                title={openMenus.m2 ? 'Esconder menu 2. Cadastros' : 'Mostrar menu 2. Cadastros'}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl font-medium transition-colors text-left cursor-pointer ${
+                  isCadastrosActive
+                    ? 'text-white bg-zinc-900/80 font-semibold'
+                    : openMenus.m2
+                    ? 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                    : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900/60'
                 }`}
               >
                 <div className="flex items-center gap-2.5">
-                  <LayoutDashboard className={`w-4 h-4 ${currentTab === 'dashboard' ? 'text-teal-400' : 'text-zinc-400'}`} />
-                  <span>1. Visão Geral</span>
+                  <FolderPlus className={`w-4 h-4 ${isCadastrosActive ? 'text-teal-400' : 'text-zinc-400'}`} />
+                  <span>2. Cadastros</span>
                 </div>
-                <span className="text-[10px] text-teal-400 font-mono font-bold bg-teal-950/60 px-1.5 py-0.5 rounded border border-teal-800/40">
-                  Hub
-                </span>
-              </button>
-            )}
-
-            {/* 2. Cadastros (Parent Menu) */}
-            {hasAnyCadastro && (
-              <div className="pt-2">
-                <button
-                  onClick={() => setIsCadastrosOpen(!isCadastrosOpen)}
-                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
-                    isCadastrosActive
-                      ? 'text-white bg-zinc-900/80 font-semibold'
-                      : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <FolderPlus className={`w-4 h-4 ${isCadastrosActive ? 'text-teal-400' : 'text-zinc-400'}`} />
-                    <span>2. Cadastros</span>
-                  </div>
-                  {isCadastrosOpen ? (
+                <div className="flex items-center gap-1">
+                  {!openMenus.m2 && <span className="text-[10px]">Mostrar</span>}
+                  {openMenus.m2 ? (
                     <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
                   ) : (
                     <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
                   )}
-                </button>
-
-                {/* Cadastros Sub-items */}
-                {isCadastrosOpen && (
-                  <div className="ml-4 pl-3 border-l border-zinc-800 space-y-1 mt-1.5 py-1">
-                    
-                    {/* 2.1 Empresa */}
-                    {canEmpresa && (
-                      <button
-                        onClick={() => handleSelect('cadastros-empresa')}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
-                          currentTab === 'cadastros-empresa'
-                            ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
-                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
-                          <span>2.1 Empresa & Contrato</span>
-                        </div>
-                      </button>
-                    )}
-
-                    {/* 2.2 Usuários */}
-                    {canUsuarios && (
-                      <button
-                        onClick={() => handleSelect('cadastros-usuarios')}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
-                          currentTab === 'cadastros-usuarios'
-                            ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
-                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>2.2 Usuários</span>
-                        </div>
-                      </button>
-                    )}
-
-                    {/* 2.3 Modalidades */}
-                    {canModalidades && (
-                      <button
-                        onClick={() => handleSelect('cadastros-modalidades')}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
-                          currentTab === 'cadastros-modalidades'
-                            ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
-                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <Layers className="w-3.5 h-3.5" />
-                          <span>2.3 Modalidades</span>
-                        </div>
-                      </button>
-                    )}
-
-                    {/* 2.4 Alunos & Matrícula */}
-                    {canAlunos && (
-                      <button
-                        onClick={() => handleSelect('cadastros-alunos')}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
-                          currentTab === 'cadastros-alunos'
-                            ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
-                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <Users className="w-3.5 h-3.5" />
-                          <span>2.4 Alunos</span>
-                        </div>
-                        <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
-                          {activeStudentsCount}
-                        </span>
-                      </button>
-                    )}
-
-                    {/* 2.5 Professor / Instrutor */}
-                    {canProfessores && (
-                      <button
-                        onClick={() => handleSelect('cadastros-professores')}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
-                          currentTab === 'cadastros-professores'
-                            ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
-                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <GraduationCap className="w-3.5 h-3.5" />
-                          <span>2.5 Professores</span>
-                        </div>
-                      </button>
-                    )}
-
-                    {/* 2.6 Despesas (Centros de Custo) */}
-                    {canDespesas && (
-                      <button
-                        onClick={() => handleSelect('cadastros-despesas')}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
-                          currentTab === 'cadastros-despesas'
-                            ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
-                            : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2">
-                          <DollarSign className="w-3.5 h-3.5" />
-                          <span>2.6 Despesas</span>
-                        </div>
-                      </button>
-                    )}
-
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* 3. Agenda */}
-            {canAgenda && (
-              <div className="pt-2">
-                <button
-                  onClick={() => handleSelect('agenda')}
-                  className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
-                    currentTab === 'agenda'
-                      ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
-                      : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Calendar className={`w-4 h-4 ${currentTab === 'agenda' ? 'text-teal-400' : 'text-zinc-400'}`} />
-                    <span>3. Agenda</span>
-                  </div>
-                </button>
-              </div>
-            )}
-
-            {/* 4. Financeiro */}
-            {hasAnyFinanceiro && (
-              <>
-                <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400 mt-4">
-                  4. Financeiro
                 </div>
-                <div className="space-y-1">
-                  {canPagar && (
+              </button>
+
+              {/* Cadastros Sub-items */}
+              {openMenus.m2 && (
+                <div className="ml-4 pl-3 border-l border-zinc-800 space-y-1 mt-1 py-1">
+                  
+                  {/* 2.1 Empresa */}
+                  {canEmpresa && (
                     <button
-                      onClick={() => handleSelect('financeiro-pagar')}
-                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
-                        currentTab === 'financeiro-pagar'
-                          ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
-                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                      type="button"
+                      onClick={() => handleSelect('cadastros-empresa')}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
+                        currentTab === 'cadastros-empresa'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <XCircle className={`w-4 h-4 ${currentTab === 'financeiro-pagar' ? 'text-teal-400' : 'text-zinc-400'}`} />
+                      <div className="flex items-center gap-2">
+                        <span className="w-1.5 h-1.5 rounded-full bg-teal-400" />
+                        <span>2.1 Empresa & Contrato</span>
+                      </div>
+                    </button>
+                  )}
+
+                  {/* 2.2 Usuários */}
+                  {canUsuarios && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect('cadastros-usuarios')}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
+                        currentTab === 'cadastros-usuarios'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <UserCheck className="w-3.5 h-3.5" />
+                        <span>2.2 Usuários</span>
+                      </div>
+                    </button>
+                  )}
+
+                  {/* 2.3 Modalidades */}
+                  {canModalidades && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect('cadastros-modalidades')}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
+                        currentTab === 'cadastros-modalidades'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>2.3 Modalidades</span>
+                      </div>
+                    </button>
+                  )}
+
+                  {/* 2.4 Alunos & Matrícula */}
+                  {canAlunos && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect('cadastros-alunos')}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
+                        currentTab === 'cadastros-alunos'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <Users className="w-3.5 h-3.5" />
+                        <span>2.4 Alunos</span>
+                      </div>
+                      <span className="text-[10px] font-mono text-zinc-400 tabular-nums">
+                        {activeStudentsCount}
+                      </span>
+                    </button>
+                  )}
+
+                  {/* 2.5 Professor / Instrutor */}
+                  {canProfessores && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect('cadastros-professores')}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
+                        currentTab === 'cadastros-professores'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <GraduationCap className="w-3.5 h-3.5" />
+                        <span>2.5 Professores</span>
+                      </div>
+                    </button>
+                  )}
+
+                  {/* 2.6 Despesas (Centros de Custo) */}
+                  {canDespesas && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect('cadastros-despesas')}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
+                        currentTab === 'cadastros-despesas'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <DollarSign className="w-3.5 h-3.5" />
+                        <span>2.6 Despesas</span>
+                      </div>
+                    </button>
+                  )}
+
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 3. Agenda (Menu Raiz 3 com botão de esconder) */}
+          {canAgenda && (
+            <div className="pt-1">
+              {openMenus.m3 ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleSelect('agenda')}
+                    className={`flex-1 min-w-0 flex items-center justify-between px-3 py-2.5 rounded-xl font-medium transition-colors text-left ${
+                      currentTab === 'agenda'
+                        ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
+                        : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Calendar className={`w-4 h-4 shrink-0 ${currentTab === 'agenda' ? 'text-teal-400' : 'text-zinc-400'}`} />
+                      <span className="truncate">3. Agenda</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleRootMenu('m3')}
+                    title="Esconder menu 3. Agenda"
+                    aria-label="Esconder menu 3. Agenda"
+                    className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-900 transition-colors shrink-0 cursor-pointer"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => toggleRootMenu('m3')}
+                  title="Mostrar menu 3. Agenda"
+                  className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-[11px] font-medium transition-colors text-left cursor-pointer ${
+                    currentTab === 'agenda'
+                      ? 'bg-zinc-900/90 text-teal-300 border border-teal-500/20'
+                      : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900/60'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-3.5 h-3.5 shrink-0" />
+                    <span>3. Agenda</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px]">
+                    <span>Mostrar</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </div>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 4. Financeiro (Menu Raiz 4 com botão de esconder) */}
+          {hasAnyFinanceiro && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => toggleRootMenu('m4')}
+                title={openMenus.m4 ? 'Esconder menu 4. Financeiro' : 'Mostrar menu 4. Financeiro'}
+                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl font-medium transition-colors text-left cursor-pointer ${
+                  isFinanceiroActive
+                    ? 'text-white bg-zinc-900/80 font-semibold'
+                    : openMenus.m4
+                    ? 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                    : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900/60'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <Wallet className={`w-4 h-4 ${isFinanceiroActive ? 'text-teal-400' : 'text-zinc-400'}`} />
+                  <span>4. Financeiro</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {!openMenus.m4 && <span className="text-[10px]">Mostrar</span>}
+                  {openMenus.m4 ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-zinc-400" />
+                  )}
+                </div>
+              </button>
+
+              {openMenus.m4 && (
+                <div className="ml-4 pl-3 border-l border-zinc-800 space-y-1 mt-1 py-1">
+                  {canPagar && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect('financeiro-pagar')}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
+                        currentTab === 'financeiro-pagar'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <XCircle className="w-3.5 h-3.5" />
                         <span>4.1 Contas a Pagar</span>
                       </div>
                     </button>
                   )}
                   {canReceber && (
                     <button
+                      type="button"
                       onClick={() => handleSelect('financeiro-receber')}
-                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
                         currentTab === 'financeiro-receber'
-                          ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
-                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <CheckCircle2 className={`w-4 h-4 ${currentTab === 'financeiro-receber' ? 'text-teal-400' : 'text-zinc-400'}`} />
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>4.2 Contas a Receber</span>
                       </div>
                     </button>
                   )}
                   {canComissoes && (
                     <button
+                      type="button"
                       onClick={() => handleSelect('financeiro-comissoes')}
-                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
                         currentTab === 'financeiro-comissoes'
-                          ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
-                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <GraduationCap className={`w-4 h-4 ${currentTab === 'financeiro-comissoes' ? 'text-teal-400' : 'text-zinc-400'}`} />
+                      <div className="flex items-center gap-2">
+                        <GraduationCap className="w-3.5 h-3.5" />
                         <span>4.3 Comissões</span>
                       </div>
                     </button>
                   )}
                   {canDre && (
                     <button
+                      type="button"
                       onClick={() => handleSelect('financeiro-dre')}
-                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium transition-colors text-left ${
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-left transition-colors ${
                         currentTab === 'financeiro-dre'
-                          ? 'bg-teal-500/15 text-teal-300 font-semibold border border-teal-500/30'
-                          : 'text-zinc-300 hover:text-white hover:bg-zinc-900'
+                          ? 'bg-teal-500/20 text-teal-300 font-semibold border-l-2 border-teal-400'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900/60'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5">
-                        <Layers className={`w-4 h-4 ${currentTab === 'financeiro-dre' ? 'text-teal-400' : 'text-zinc-400'}`} />
+                      <div className="flex items-center gap-2">
+                        <Layers className="w-3.5 h-3.5" />
                         <span>4.4 DRE</span>
                       </div>
                     </button>
                   )}
                 </div>
-              </>
-            )}
-          </nav>
-        </div>
+              )}
+            </div>
+          )}
+        </nav>
 
-        {/* Bottom Profile / Studio Info */}
-        <div className="p-4 border-t border-zinc-800/80 bg-zinc-950/80">
+        {/* Bottom Profile / Studio Info (Pinned) */}
+        <div className="shrink-0 p-4 border-t border-zinc-800/80 bg-zinc-950/90">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-full bg-teal-900/60 border border-teal-700/50 flex items-center justify-center font-bold text-xs text-teal-300 shrink-0">
