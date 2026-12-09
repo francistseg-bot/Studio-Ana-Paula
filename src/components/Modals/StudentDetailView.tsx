@@ -54,7 +54,7 @@ import {
   CreateEvolutionInput,
   getSortedStudentEvolutions,
 } from '../../utils/studentEvolutions';
-import { getPlanPeriodLabel } from '../../utils/modalityPlans';
+import { getPlanColorTheme, getPlanPeriodLabel } from '../../utils/modalityPlans';
 
 interface StudentDetailViewProps {
   student: Student;
@@ -483,6 +483,10 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
               const isOverdue = billing.status === 'vencido';
               const tenure = calculateStudioTenure(enr.startDate);
 
+              const isNonMonthlyPlan =
+                !isTrial && Boolean(enr.planPeriod && enr.planPeriod !== 'mensal');
+              const planTheme = getPlanColorTheme(enr.planPeriod);
+
               return (
                 <div
                   key={enrId}
@@ -491,10 +495,12 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
                       ? 'bg-violet-50/50 border-violet-200'
                       : isPausedToday
                       ? 'bg-sky-50/60 border-sky-200'
+                      : isNonMonthlyPlan
+                      ? planTheme.cardSurfaceClass
                       : 'bg-teal-50/50 border-teal-200/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between border-b border-teal-200/60 pb-2">
+                  <div className="flex items-center justify-between border-b border-zinc-200/60 pb-2">
                     <div>
                       <span className="text-[10px] font-bold uppercase text-teal-800 tracking-wider block">
                         {isTrial
@@ -514,7 +520,9 @@ export const StudentDetailView: React.FC<StudentDetailViewProps> = ({
                         ) : (
                           enr.planPeriod &&
                           enr.planPeriod !== 'mensal' && (
-                            <span className="px-2 py-0.5 rounded-md bg-teal-100 text-teal-900 border border-teal-200 text-[10px] font-bold">
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${planTheme.badgeClass}`}
+                            >
                               Plano {getPlanPeriodLabel(enr.planPeriod)}
                             </span>
                           )

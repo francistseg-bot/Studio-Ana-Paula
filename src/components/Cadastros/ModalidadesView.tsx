@@ -21,10 +21,14 @@ import { Modality, BillingType, ModalityPlanPeriod, ModalityPlanPrices } from '.
 import {
   BILLING_TYPE_BLOCKS,
   ModalitySortMode,
+  normalizeModalityNameForSort,
   sortModalities,
 } from '../../utils/modalitySort';
 import {
   getAvailableModalityPlanOptions,
+  getModalityHighlightPlan,
+  getPlanColorTheme,
+  getPlanPeriodLabel,
   getPrimaryPriceFromPlanPrices,
   hasConfiguredPlanPrices,
   MODALITY_PLAN_OPTIONS,
@@ -238,9 +242,10 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
     }
 
     if (editingModality) {
+      const normalizedName = normalizeModalityNameForSort(name);
       const updated: Modality = {
         ...editingModality,
-        name: name.trim(),
+        name: normalizedName,
         billingType,
         daysPerWeek: billingType === 'mensalidade' ? daysPerWeek : 0,
         packageClasses: parsedPkg,
@@ -255,9 +260,10 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
       }
       onUpdateModality(updated);
     } else {
+      const normalizedName = normalizeModalityNameForSort(name);
       const newMod: Modality = {
         id: `mod-${Date.now()}`,
-        name: name.trim(),
+        name: normalizedName,
         billingType,
         daysPerWeek: billingType === 'mensalidade' ? daysPerWeek : 0,
         packageClasses: parsedPkg,
@@ -289,34 +295,64 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
     setIsAdjustmentModalOpen(false);
   };
 
-  const renderModalityCard = (mod: Modality) => (
+  const renderModalityCard = (mod: Modality) => {
+    const planHighlight = getModalityHighlightPlan(mod);
+    const primaryPlanTheme = getPlanColorTheme(planHighlight.primaryPlan);
+    const activeCardSurface =
+      mod.billingType === 'mensalidade' && planHighlight.hasNonMonthly
+        ? planHighlight.isNonMonthlyOnly
+          ? primaryPlanTheme.cardSurfaceClass
+          : `bg-white ${
+              planHighlight.primaryPlan === 'anual'
+                ? 'border-indigo-300/90 hover:border-indigo-500'
+                : planHighlight.primaryPlan === 'semestral'
+                ? 'border-amber-300/90 hover:border-amber-500'
+                : 'border-sky-300/90 hover:border-sky-500'
+            } shadow-2xs`
+        : 'bg-white border-zinc-200 hover:border-teal-500/80 shadow-2xs';
+
+    return (
     <div
       key={mod.id}
       className={`p-5 rounded-2xl border transition-all flex flex-col justify-between ${
         mod.active
-          ? 'bg-white border-zinc-200 hover:border-teal-500/80 shadow-2xs'
+          ? activeCardSurface
           : 'bg-zinc-50 border-zinc-200/60 opacity-60'
       }`}
     >
       <div>
         <div className="flex items-start justify-between gap-2 mb-2">
-          <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded flex items-center gap-1 ${
-            mod.billingType === 'mensalidade'
-              ? 'bg-teal-50 text-teal-800 border border-teal-200/50'
-              : mod.billingType === 'reposicao'
-              ? 'bg-purple-50 text-purple-800 border border-purple-200/50'
-              : mod.billingType === 'pacote'
-              ? 'bg-blue-50 text-blue-800 border border-blue-200/50'
-              : 'bg-amber-50 text-amber-800 border border-amber-200/50'
-          }`}>
-            {mod.billingType === 'mensalidade'
-              ? 'Mensalidade'
-              : mod.billingType === 'reposicao'
-              ? 'Reposição'
-              : mod.billingType === 'pacote'
-              ? `Pacote (${mod.packageClasses || 10} aulas)`
-              : 'Aula Avulsa'}
-          </span>
+          <div className="flex items-center flex-wrap gap-1.5">
+            <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded flex items-center gap-1 ${
+              mod.billingType === 'mensalidade'
+                ? 'bg-teal-50 text-teal-800 border border-teal-200/50'
+                : mod.billingType === 'reposicao'
+                ? 'bg-purple-50 text-purple-800 border border-purple-200/50'
+                : mod.billingType === 'pacote'
+                ? 'bg-blue-50 text-blue-800 border border-blue-200/50'
+                : 'bg-amber-50 text-amber-800 border border-amber-200/50'
+            }`}>
+              {mod.billingType === 'mensalidade'
+                ? 'Mensalidade'
+                : mod.billingType === 'reposicao'
+                ? 'Reposição'
+                : mod.billingType === 'pacote'
+                ? `Pacote (${mod.packageClasses || 10} aulas)`
+                : 'Aula Avulsa'}
+            </span>
+            {mod.billingType === 'mensalidade' &&
+              planHighlight.nonMonthlyPlans.map((planKey) => {
+                const badgeTheme = getPlanColorTheme(planKey);
+                return (
+                  <span
+                    key={planKey}
+                    className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${badgeTheme.badgeClass}`}
+                  >
+                    Plano {getPlanPeriodLabel(planKey)}
+                  </span>
+                );
+              })}
+          </div>
 
           <button
             onClick={() => onToggleStatus(mod.id)}
@@ -374,32 +410,45 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
         ) : (
           <div className="my-2 space-y-2">
             <div className="flex items-baseline gap-1">
-              <span className="text-2xl font-extrabold font-mono text-zinc-900 tabular-nums">
+              <span
+                className={`text-2xl font-extrabold font-mono tabular-nums ${
+                  mod.billingType === 'mensalidade' && planHighlight.isNonMonthlyOnly
+                    ? primaryPlanTheme.priceAccentClass
+                    : 'text-zinc-900'
+                }`}
+              >
                 R$ {mod.price.toFixed(2)}
               </span>
               <span className="text-xs text-zinc-500">
-                {mod.billingType === 'mensalidade' ? '/mês (base)' : '/sessão'}
+                {mod.billingType === 'mensalidade'
+                  ? planHighlight.isNonMonthlyOnly
+                    ? `/mês (${getPlanPeriodLabel(planHighlight.primaryPlan)})`
+                    : '/mês (base)'
+                  : '/sessão'}
               </span>
             </div>
 
             {mod.billingType === 'mensalidade' && hasConfiguredPlanPrices(mod) && (
               <div className="grid grid-cols-2 gap-1.5 pt-1">
-                {getAvailableModalityPlanOptions(mod).map((plan) => (
-                  <div
-                    key={plan.key}
-                    className="px-2 py-1.5 rounded-lg bg-teal-50/70 border border-teal-200/70 flex items-center justify-between gap-1 text-[10.5px]"
-                    title={
-                      plan.months > 1
-                        ? `${plan.label}: R$ ${plan.monthlyPrice.toFixed(2)}/mês (Total ${plan.months}m: R$ ${plan.totalCyclePrice.toFixed(2)})`
-                        : `${plan.label}: R$ ${plan.monthlyPrice.toFixed(2)}/mês`
-                    }
-                  >
-                    <span className="font-bold text-teal-900">{plan.label}</span>
-                    <span className="font-mono font-bold text-zinc-900">
-                      R$ {plan.monthlyPrice.toFixed(2)}
-                    </span>
-                  </div>
-                ))}
+                {getAvailableModalityPlanOptions(mod).map((plan) => {
+                  const pTheme = getPlanColorTheme(plan.key);
+                  return (
+                    <div
+                      key={plan.key}
+                      className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-1 text-[10.5px] ${pTheme.pillBoxClass}`}
+                      title={
+                        plan.months > 1
+                          ? `${plan.label}: R$ ${plan.monthlyPrice.toFixed(2)}/mês (Total ${plan.months}m: R$ ${plan.totalCyclePrice.toFixed(2)})`
+                          : `${plan.label}: R$ ${plan.monthlyPrice.toFixed(2)}/mês`
+                      }
+                    >
+                      <span className="font-bold">{plan.label}</span>
+                      <span className="font-mono font-bold text-zinc-900">
+                        R$ {plan.monthlyPrice.toFixed(2)}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -448,7 +497,8 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -788,12 +838,12 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
               )}
 
               {billingType === 'mensalidade' ? (
-                <div className="p-3.5 rounded-xl bg-teal-50/60 border border-teal-200/80 space-y-3">
+                <div className="p-3.5 rounded-xl bg-zinc-50/90 border border-zinc-200 space-y-3">
                   <div>
-                    <label className="text-teal-950 font-bold block text-xs">
+                    <label className="text-zinc-900 font-bold block text-xs">
                       Planos Disponíveis para Escolha do Aluno *
                     </label>
-                    <p className="text-[10.5px] text-teal-800 mt-0.5">
+                    <p className="text-[10.5px] text-zinc-600 mt-0.5">
                       Selecione os planos oferecidos (Mensal, Trimestral, Semestral, Anual) e edite o valor mensal de cada opção escolhida.
                     </p>
                   </div>
@@ -801,6 +851,7 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {MODALITY_PLAN_OPTIONS.map((opt) => {
                       const isActive = enabledPlans[opt.key];
+                      const pTheme = getPlanColorTheme(opt.key);
                       return (
                         <button
                           key={opt.key}
@@ -808,8 +859,8 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
                           onClick={() => handleTogglePlanPeriod(opt.key)}
                           className={`py-1.5 px-2 rounded-lg border text-center font-semibold text-[11px] flex items-center justify-center gap-1 transition-all ${
                             isActive
-                              ? 'bg-teal-700 text-white border-teal-700 font-bold shadow-2xs'
-                              : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
+                              ? `${pTheme.activeButtonClass} font-bold`
+                              : pTheme.inactiveButtonClass
                           }`}
                         >
                           {isActive && <Check className="w-3 h-3 shrink-0" />}
@@ -827,17 +878,25 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
                         !Number.isNaN(parsedVal) && parsedVal > 0
                           ? parsedVal * opt.months
                           : 0;
+                      const pTheme = getPlanColorTheme(opt.key);
 
                       return (
                         <div
                           key={opt.key}
-                          className="p-2.5 rounded-xl bg-white border border-teal-200/90 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          className={`p-2.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${pTheme.editorRowClass}`}
                         >
                           <div>
-                            <span className="font-bold text-zinc-900 text-xs block">
-                              Plano {opt.label}
-                            </span>
-                            <span className="text-[10px] text-zinc-500">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold border ${pTheme.badgeClass}`}
+                              >
+                                {opt.label}
+                              </span>
+                              <span className="font-bold text-zinc-900 text-xs">
+                                Plano {opt.label}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-zinc-600 block mt-0.5">
                               {opt.months === 1
                                 ? 'Cobrança mensal padrão (1 mês)'
                                 : `Fidelidade de ${opt.months} meses${
@@ -864,7 +923,7 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
                                   setPrice(val);
                                 }
                               }}
-                              className="w-28 bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 text-zinc-900 font-mono font-bold text-right focus:bg-white focus:outline-none focus:ring-1 focus:ring-teal-600"
+                              className="w-28 bg-white border border-zinc-200 rounded-lg px-2.5 py-1.5 text-zinc-900 font-mono font-bold text-right focus:outline-none focus:ring-1 focus:ring-teal-600"
                             />
                             <span className="text-[10px] text-zinc-500">/mês</span>
                           </div>
