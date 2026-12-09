@@ -52,6 +52,34 @@ export function getCommissionPeriodKey(year: number, month: number, instructorId
   return `${year}-${month}__${instructorId}`;
 }
 
+/**
+ * Retorna apenas os fechamentos de comissão de meses anteriores ao mês corrente
+ * que estejam devidamente fechados para o professor informado.
+ */
+export function getClosedPreviousCommissionsForInstructor(params: {
+  commissionClosings: MonthlyCommissionClosing[];
+  instructorId: string;
+  referenceDate?: Date;
+}): MonthlyCommissionClosing[] {
+  const { commissionClosings, instructorId, referenceDate = new Date() } = params;
+  const currentYear = referenceDate.getFullYear();
+  const currentMonth = referenceDate.getMonth() + 1;
+
+  return commissionClosings
+    .filter((closing) => {
+      if (closing.instructorId !== instructorId) return false;
+      const isStrictlyPreviousMonth =
+        closing.year < currentYear ||
+        (closing.year === currentYear && closing.month < currentMonth);
+      if (!isStrictlyPreviousMonth) return false;
+      return closing.status === 'fechado' || closing.status === 'pago';
+    })
+    .sort((a, b) => {
+      if (b.year !== a.year) return b.year - a.year;
+      return b.month - a.month;
+    });
+}
+
 export function compareCommissionItemsAlphabetically(
   a: { studentName: string; modalityName?: string; date?: string },
   b: { studentName: string; modalityName?: string; date?: string }

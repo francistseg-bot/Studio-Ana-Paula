@@ -1468,6 +1468,8 @@ export default function App() {
                   modalities={modalities}
                   commissionClosings={commissionClosings}
                   commissionOverrides={commissionOverrides}
+                  expenses={expenses}
+                  companyData={companyData}
                   currentUser={currentUser}
                   onNavigate={handleNavigate}
                   onSelectStudentDetail={(student) => setSelectedStudent(student)}

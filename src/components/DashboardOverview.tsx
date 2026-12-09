@@ -24,6 +24,8 @@ import {
   Modality,
   MonthlyCommissionClosing,
   CommissionOverridesMap,
+  Expense,
+  CompanyData,
 } from '../types/studio';
 import {
   formatIsoDateBr,
@@ -39,7 +41,11 @@ import {
   hasAnyPermission,
   resolveUserInstructor,
 } from '../utils/permissions';
-import { calculateInstructorCommission } from '../utils/commissionCalculator';
+import {
+  calculateInstructorCommission,
+  getClosedPreviousCommissionsForInstructor,
+} from '../utils/commissionCalculator';
+import { ConsultarComissoesFechadasModal } from './Financeiro/ConsultarComissoesFechadasModal';
 import {
   formatEnrollmentInstructorsSummary,
   formatEnrollmentScheduleSummary,
@@ -62,6 +68,8 @@ interface DashboardOverviewProps {
   modalities?: Modality[];
   commissionClosings?: MonthlyCommissionClosing[];
   commissionOverrides?: CommissionOverridesMap;
+  expenses?: Expense[];
+  companyData?: Partial<CompanyData>;
   currentUser?: UserAccount | null;
   onNavigate: (tab: MainNavigation, filter?: { status?: 'ativo' | 'inativo'; paymentStatus?: 'em_dia' | 'atrasado' }) => void;
   onSelectStudentDetail: (student: Student) => void;
@@ -74,6 +82,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   modalities = [],
   commissionClosings = [],
   commissionOverrides = {},
+  expenses = [],
+  companyData,
   currentUser,
   onNavigate,
   onSelectStudentDetail,
@@ -87,7 +97,6 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const canAgenda = canAccessTab(currentUser, 'agenda');
   const canAlunos = canAccessTab(currentUser, 'cadastros-alunos');
   const canProfessores = canAccessTab(currentUser, 'cadastros-professores');
-  const canComissoesMenu = canAccessTab(currentUser, 'financeiro-comissoes');
   const canModalidades = canAccessTab(currentUser, 'cadastros-modalidades');
   const canUsuarios = canAccessTab(currentUser, 'cadastros-usuarios');
   const canFinanceiro = hasAnyPermission(currentUser, ['Visualizar Financeiro']);
@@ -99,6 +108,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const currentDay = String(today.getDate()).padStart(2, '0');
 
   const showOwnCommissionCard = !canViewRevenue && Boolean(ownInstructor);
+  // Para o mês corrente, exibe apenas o valor previsto (sem abrir fechamento/detalhes do mês em andamento)
   const ownCommissionCalc =
     showOwnCommissionCard && ownInstructor
       ? calculateInstructorCommission({
@@ -108,10 +118,19 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           students,
           agendaSessions,
           modalities,
-          commissionClosings,
+          commissionClosings: [],
           commissionOverrides,
         })
       : null;
+
+  const closedPreviousCommissions =
+    showOwnCommissionCard && ownInstructor
+      ? getClosedPreviousCommissionsForInstructor({
+          commissionClosings,
+          instructorId: ownInstructor.id,
+          referenceDate: today,
+        })
+      : [];
 
   const currentMonthLabel = new Intl.DateTimeFormat('pt-BR', {
     month: 'long',
@@ -177,6 +196,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const visibleKpiCount = 4 + (canFinanceiro ? 2 : 0) + (ownCommissionCalc ? 1 : 0);
 
   const [birthdayModalOpen, setBirthdayModalOpen] = useState(false);
+  const [commissionHistoryModalOpen, setCommissionHistoryModalOpen] = useState(false);
 
   return (
     <div className="space-y-6">
@@ -430,18 +450,13 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </button>
           )}
 
-          {/* Balão Exclusivo (Professor Restrito): Comissão Estimada do Mês */}
+          {/* Balão Exclusivo (Professor Restrito): Comissão Estimada do Mês + Link para Fechamentos Anteriores */}
           {ownCommissionCalc && (
             <button
               type="button"
-              disabled={!canComissoesMenu && !canProfessores}
-              onClick={() => {
-                if (canComissoesMenu) onNavigate('financeiro-comissoes');
-                else if (canProfessores) onNavigate('cadastros-professores');
-              }}
-              className={`group relative bg-gradient-to-br from-teal-50 to-emerald-50/60 p-4 rounded-2xl border border-teal-200 shadow-2xs transition-all text-left flex flex-col justify-between ${
-                canComissoesMenu || canProfessores ? 'hover:border-teal-500 cursor-pointer' : 'cursor-default'
-              }`}
+              onClick={() => setCommissionHistoryModalOpen(true)}
+              className="group relative bg-gradient-to-br from-teal-50 to-emerald-50/60 hover:from-teal-100/60 hover:to-emerald-100/60 p-4 rounded-2xl border border-teal-200 hover:border-teal-500 shadow-2xs transition-all text-left flex flex-col justify-between cursor-pointer"
+              title="Consultar fechamentos de comissões de meses anteriores"
             >
               <div>
                 <div className="flex items-center justify-between text-xs text-teal-900 mb-2">
@@ -454,15 +469,16 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   R$ {ownCommissionCalc.totalFinalCommission.toFixed(2)}
                 </div>
                 <p className="text-[11px] text-teal-800 font-medium mt-1 capitalize">
-                  {currentMonthLabel} · {ownCommissionCalc.isClosed ? 'Fechada' : 'Prévia atual'}
+                  {currentMonthLabel} · Valor previsto
                 </p>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-teal-200/60 flex items-center justify-between text-[11px] text-teal-900 font-semibold">
-                <span>{canComissoesMenu || canProfessores ? 'Ver detalhamento' : 'Apenas sua comissão'}</span>
-                {(canComissoesMenu || canProfessores) && (
-                  <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
-                )}
+              <div className="mt-4 pt-3 border-t border-teal-200/60 flex items-center justify-between text-[11px] text-teal-900 font-semibold gap-1">
+                <span>
+                  Consultar fechamentos anteriores
+                  {closedPreviousCommissions.length > 0 ? ` (${closedPreviousCommissions.length})` : ''}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0 group-hover:translate-x-1 transition-transform" />
               </div>
             </button>
           )}
@@ -783,6 +799,19 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal: Consulta de Fechamentos de Comissões Anteriores (Acesso Limitado) */}
+      {commissionHistoryModalOpen && showOwnCommissionCard && ownInstructor && ownCommissionCalc && (
+        <ConsultarComissoesFechadasModal
+          instructor={ownInstructor}
+          currentMonthLabel={currentMonthLabel}
+          currentMonthForecast={ownCommissionCalc.totalFinalCommission}
+          closedPreviousCommissions={closedPreviousCommissions}
+          expenses={expenses}
+          companyData={companyData}
+          onClose={() => setCommissionHistoryModalOpen(false)}
+        />
       )}
 
     </div>
