@@ -414,13 +414,16 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       studentId: studentToMove.studentId,
       studentName: studentToMove.studentName,
       studentPhone: studentToMove.studentPhone,
-      studentPhoto: studentToMove.studentPhoto,
+      ...(studentToMove.studentPhoto ? { studentPhoto: studentToMove.studentPhoto } : {}),
+      ...(studentToMove.enrollmentId ? { enrollmentId: studentToMove.enrollmentId } : {}),
+      ...(studentToMove.modalityId ? { modalityId: studentToMove.modalityId } : {}),
+      ...(studentToMove.modalityName ? { modalityName: studentToMove.modalityName } : {}),
       attendanceStatus: 'agendado',
       isReplacement: true,
       originalInstructorId: sourceSess.instructorId,
       originalInstructorName: originalInst?.name || sourceSess.instructorName,
       additionalCommissionPaid: additionalCommission,
-      notes: `Reposição de aula perdida em ${sourceSess.date} às ${sourceSess.time}. ${isDifferentTeacher ? `Professor substituto: + R$ ${additionalCommission.toFixed(2)}` : ''}`
+      notes: `Reposição de aula perdida em ${sourceSess.date} às ${sourceSess.time}. ${isDifferentTeacher ? `Substituto: + R$ ${additionalCommission.toFixed(2)} / Desc. origem: - R$ ${additionalCommission.toFixed(2)}` : ''}`
     };
 
     const updatedSourceSession: AgendaClassSession = {
@@ -1343,6 +1346,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           session={addStudentSession}
           students={scopedStudents}
           instructors={permittedInstructors}
+          modalities={modalities}
           onAddStudentToSlot={handleAddStudentToSlot}
           onClose={() => setAddStudentSession(null)}
         />

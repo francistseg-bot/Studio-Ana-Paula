@@ -191,7 +191,13 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
       ['ALUNO ATENDIDO', 'TIPO DE ATENDIMENTO', 'DETALHES / REGRA', 'VALOR DA COMISSÃO (R$)'],
       ...calculationData.attendedStudents.map(item => [
         item.studentName,
-        item.type === 'mensalidade' ? 'Matrícula Regular' : item.type === 'reposicao' ? 'Aula de Reposição' : 'Aula Avulsa',
+        item.type === 'mensalidade'
+          ? 'Matrícula Regular'
+          : item.type === 'reposicao'
+          ? 'Aula de Reposição'
+          : item.type === 'reposicao_desconto'
+          ? 'Desconto Reposição (Rateio)'
+          : 'Aula Avulsa',
         item.details + (item.date ? ` (${item.date})` : ''),
         item.commissionAmount.toFixed(2)
       ]),
@@ -199,7 +205,7 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
       ['RESUMO FINANCEIRO DA COMISSÃO'],
       ['Total de Comissões de Mensalidades (R$):', calculationData.totalMonthlyCommission.toFixed(2)],
       ['Total de Aulas Avulsas (R$):', calculationData.totalSingleClassesCommission.toFixed(2)],
-      ['Total de Adicionais de Reposição (R$):', calculationData.totalReplacementCommission.toFixed(2)],
+      ['Saldo de Reposições / Rateio (R$):', calculationData.totalReplacementCommission.toFixed(2)],
       ['VALOR TOTAL LÍQUIDO A PAGAR AO PROFESSOR (R$):', calculationData.totalFinalCommission.toFixed(2)],
     ];
 
@@ -383,17 +389,26 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                   </span>
                 </div>
 
-                <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200">
-                  <span className="text-[10px] uppercase font-bold text-purple-800 block">
-                    Reposições & Avulsas
-                  </span>
-                  <div className="text-xl font-extrabold text-purple-950 font-mono mt-0.5">
-                    R$ {(calculationData.totalReplacementCommission + calculationData.totalSingleClassesCommission).toFixed(2)}
-                  </div>
-                  <span className="text-[10px] text-purple-700">
-                    +R$ 35/reposição e avulsas
-                  </span>
-                </div>
+                {(() => {
+                  const extraComm =
+                    calculationData.totalReplacementCommission +
+                    calculationData.totalSingleClassesCommission;
+                  return (
+                    <div className="p-3.5 rounded-2xl bg-purple-50 border border-purple-200">
+                      <span className="text-[10px] uppercase font-bold text-purple-800 block">
+                        Reposições & Avulsas
+                      </span>
+                      <div className={`text-xl font-extrabold font-mono mt-0.5 ${extraComm < 0 ? 'text-rose-700' : 'text-purple-950'}`}>
+                        {extraComm < 0
+                          ? `- R$ ${Math.abs(extraComm).toFixed(2)}`
+                          : `R$ ${extraComm.toFixed(2)}`}
+                      </div>
+                      <span className="text-[10px] text-purple-700">
+                        Créditos p/ substituição, descontos e avulsas
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="p-3.5 rounded-2xl bg-zinc-950 text-white border border-zinc-900 shadow-sm">
                   <span className="text-[10px] uppercase font-bold text-teal-400 block">
@@ -511,6 +526,8 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                                   ? 'bg-teal-50 text-teal-800 border border-teal-200/60'
                                   : item.type === 'reposicao'
                                   ? 'bg-purple-50 text-purple-800 border border-purple-200/60'
+                                  : item.type === 'reposicao_desconto'
+                                  ? 'bg-rose-50 text-rose-800 border border-rose-200/60'
                                   : 'bg-amber-50 text-amber-800 border border-amber-200/60'
                               }`}>
                                 {item.modalityName}
@@ -524,8 +541,10 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                                 </span>
                               )}
                             </td>
-                            <td className="p-3 text-right font-mono font-bold text-zinc-900">
-                              R$ {item.commissionAmount.toFixed(2)}
+                            <td className={`p-3 text-right font-mono font-bold ${item.commissionAmount < 0 ? 'text-rose-700' : 'text-zinc-900'}`}>
+                              {item.commissionAmount < 0
+                                ? `- R$ ${Math.abs(item.commissionAmount).toFixed(2)}`
+                                : `R$ ${item.commissionAmount.toFixed(2)}`}
                             </td>
                           </tr>
                         ))
@@ -663,13 +682,17 @@ export const FecharComissaoModal: React.FC<FecharComissaoModalProps> = ({
                         <tr key={`${st.studentId}-${i}`} className="hover:bg-zinc-50/50">
                           <td className="p-2.5 text-zinc-400 font-mono text-[10px]">{i + 1}</td>
                           <td className="p-2.5 font-bold text-zinc-900">{st.studentName}</td>
-                          <td className="p-2.5 text-zinc-700">{st.modalityName}</td>
+                          <td className={`p-2.5 ${st.type === 'reposicao_desconto' ? 'text-rose-700 font-semibold' : 'text-zinc-700'}`}>
+                            {st.modalityName}
+                          </td>
                           <td className="p-2.5 text-zinc-600">
                             {st.details}
                             {st.date && <span className="block text-[10px] text-zinc-400 font-mono">{st.date}</span>}
                           </td>
-                          <td className="p-2.5 text-right font-mono font-bold text-zinc-900">
-                            R$ {st.commissionAmount.toFixed(2)}
+                          <td className={`p-2.5 text-right font-mono font-bold ${st.commissionAmount < 0 ? 'text-rose-700' : 'text-zinc-900'}`}>
+                            {st.commissionAmount < 0
+                              ? `- R$ ${Math.abs(st.commissionAmount).toFixed(2)}`
+                              : `R$ ${st.commissionAmount.toFixed(2)}`}
                           </td>
                         </tr>
                       ))

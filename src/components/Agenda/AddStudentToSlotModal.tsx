@@ -13,7 +13,8 @@ import {
   Student, 
   AgendaClassSession, 
   ClassStudentSlot, 
-  Instructor 
+  Instructor,
+  Modality
 } from '../../types/studio';
 import { formatStudentModalitiesSummary, getStudentEnrollments } from '../../utils/studentEnrollments';
 import { formatIsoDateBr, isEnrollmentPausedOnDate } from '../../utils/billingStatus';
@@ -22,6 +23,7 @@ interface AddStudentToSlotModalProps {
   session: AgendaClassSession;
   students: Student[];
   instructors: Instructor[];
+  modalities?: Modality[];
   onAddStudentToSlot: (sessionId: string, newSlot: ClassStudentSlot) => void;
   onClose: () => void;
 }
@@ -30,6 +32,7 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
   session,
   students,
   instructors,
+  modalities = [],
   onAddStudentToSlot,
   onClose,
 }) => {
@@ -59,6 +62,13 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
     selectedStudentEnrollments.find(e => e.id === selectedEnrollmentId) ||
     selectedStudentEnrollments.find(e => !isEnrollmentPausedOnDate(e, session.date)) ||
     selectedStudentEnrollments[0];
+  const reposicaoModality =
+    modalities.find(m => m.billingType === 'reposicao' && m.active) ||
+    modalities.find(m => m.billingType === 'reposicao');
+  const configuredAdditionalFee =
+    typeof reposicaoModality?.additionalTeacherFee === 'number' && reposicaoModality.additionalTeacherFee >= 0
+      ? reposicaoModality.additionalTeacherFee
+      : 15.00;
   const isDifferentInstructor = isReplacement && originalInstructorId !== session.instructorId;
   const originalInstructor = instructors.find(i => i.id === originalInstructorId);
 
@@ -82,19 +92,23 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
       studentId: selectedStudent.id,
       studentName: selectedStudent.name,
       studentPhone: selectedStudent.phone,
-      studentPhoto: selectedStudent.photoUrl,
-      enrollmentId: activeEnrollment?.id,
-      modalityId: activeEnrollment?.modalityId,
-      modalityName: activeEnrollment?.modalityName,
+      ...(selectedStudent.photoUrl ? { studentPhoto: selectedStudent.photoUrl } : {}),
+      ...(activeEnrollment?.id ? { enrollmentId: activeEnrollment.id } : {}),
+      ...(activeEnrollment?.modalityId ? { modalityId: activeEnrollment.modalityId } : {}),
+      ...(activeEnrollment?.modalityName ? { modalityName: activeEnrollment.modalityName } : {}),
       attendanceStatus: 'agendado',
       isReplacement,
-      originalInstructorId: isReplacement ? originalInstructorId : undefined,
-      originalInstructorName: isReplacement ? originalInstructor?.name : undefined,
-      additionalCommissionPaid: isDifferentInstructor ? 35.00 : 0,
+      ...(isReplacement ? { originalInstructorId } : {}),
+      ...(isReplacement && originalInstructor?.name ? { originalInstructorName: originalInstructor.name } : {}),
+      additionalCommissionPaid: isDifferentInstructor ? configuredAdditionalFee : 0,
       notes:
         notes ||
         (isReplacement
-          ? `Aula avulsa de reposição${activeEnrollment ? ` (${activeEnrollment.modalityName})` : ''}.`
+          ? `Aula avulsa de reposição${activeEnrollment ? ` (${activeEnrollment.modalityName})` : ''}.${
+              isDifferentInstructor
+                ? ` Rateio substituto: + R$ ${configuredAdditionalFee.toFixed(2)} / Desc. origem: - R$ ${configuredAdditionalFee.toFixed(2)}`
+                : ''
+            }`
           : activeEnrollment
           ? `Matrícula: ${activeEnrollment.modalityName}`
           : 'Agendamento confirmado.')
@@ -262,9 +276,15 @@ export const AddStudentToSlotModal: React.FC<AddStudentToSlotModalProps> = ({
               </select>
 
               {isDifferentInstructor && (
-                <div className="p-2 rounded-lg bg-purple-100 text-purple-900 text-[11px] font-medium flex items-center justify-between">
-                  <span>Adicional para professor substituto:</span>
-                  <strong>+ R$ 35,00 na comissão</strong>
+                <div className="p-2.5 rounded-lg bg-purple-100 text-purple-950 text-[11px] font-medium space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span>Crédito p/ substituto ({session.instructorName}):</span>
+                    <strong className="font-mono text-purple-900">+ R$ {configuredAdditionalFee.toFixed(2)}</strong>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Desconto na origem ({originalInstructor?.name || 'Prof. original'}):</span>
+                    <strong className="font-mono text-rose-700">- R$ {configuredAdditionalFee.toFixed(2)}</strong>
+                  </div>
                 </div>
               )}
             </div>

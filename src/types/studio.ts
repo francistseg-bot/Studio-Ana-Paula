@@ -42,6 +42,8 @@ export interface Modality {
 
 export type PaymentMethod = 'Pix' | 'Dinheiro' | 'Débito' | 'Crédito';
 
+export type CommissionCalculationBasis = 'matricula' | 'valor_pago';
+
 export interface EnrollmentScheduleSlot {
   day: string;            // ex: 'Segunda', 'Quarta'
   time: string;           // ex: '08:00', '10:00'
@@ -58,6 +60,7 @@ export interface MonthlyEnrollmentPaymentRecord {
   discountAmount?: number;
   paymentDate?: string; // YYYY-MM-DD
   paymentMethod?: PaymentMethod;
+  commissionBasis?: CommissionCalculationBasis; // 'matricula' (padrão) ou 'valor_pago' (ex: meses proporcionais)
 }
 
 export interface Enrollment {
@@ -71,7 +74,7 @@ export interface Enrollment {
   instructorName: string;
   scheduleSlots?: EnrollmentScheduleSlot[]; // Grade detalhada por dia (horários e professores distintos)
   planPeriod?: ModalityPlanPeriod; // Plano escolhido pelo aluno (Mensal, Trimestral, Semestral, Anual)
-  monthlyFee: number; // Valor original integral da modalidade/plano escolhido (sempre base para comissão do professor)
+  monthlyFee: number; // Valor original integral da modalidade/plano escolhido (base padrão para comissão do professor)
   hasRecurringDiscount?: boolean; // Flag de desconto recorrente na matrícula (ex: indicação / família)
   recurringDiscountPercent?: number; // Percentual de desconto recorrente (padrão 5%)
   recurringDiscountReason?: string; // Motivo do desconto recorrente (ex: Indicação, Plano Família)
@@ -82,6 +85,7 @@ export interface Enrollment {
   paymentDate?: string;         // Data efetiva da baixa do pagamento
   discountAmount?: number;      // Valor do desconto concedido (monthlyFee - effectivePaidAmount)
   paymentMethod?: PaymentMethod; // Forma de pagamento registrada na baixa
+  commissionBasis?: CommissionCalculationBasis; // Critério de comissão da competência vigente ('matricula' | 'valor_pago')
   monthlyPayments?: Record<string, MonthlyEnrollmentPaymentRecord>; // Histórico e baixas por competência (YYYY-MM)
   pauseStartDate?: string; // YYYY-MM-DD: início do período de pausa da matrícula
   pauseEndDate?: string;   // YYYY-MM-DD: término do período de pausa da matrícula
@@ -276,10 +280,10 @@ export interface StudioOperatingConfig {
 export interface AttendedStudentCommissionItem {
   studentId: string;
   studentName: string;
-  type: 'mensalidade' | 'aula_avulsa' | 'reposicao';
+  type: 'mensalidade' | 'aula_avulsa' | 'reposicao' | 'reposicao_desconto';
   modalityName: string;
-  commissionAmount: number; // APENAS o valor da comissão devida ao professor (sem mensalidade integral)
-  details: string; // Ex: 'Comissão 40% sobre atendimento regular', 'Reposição aluno de outro professor (+R$ 35,00)'
+  commissionAmount: number; // APENAS o valor da comissão devida ao professor (ou desconto negativo de rateio em reposição)
+  details: string; // Ex: 'Comissão 40% sobre atendimento regular', 'Reposição (+R$ 15,00)' / 'Desconto Reposição (-R$ 15,00)'
   date?: string;
 }
 

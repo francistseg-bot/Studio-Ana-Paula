@@ -62,8 +62,13 @@ export const RemarcarHorarioModal: React.FC<RemarcarHorarioModalProps> = ({
   const [targetTime, setTargetTime] = useState<string>('09:00');
 
   // Find modality "reposicao" to get configured additional fee
-  const reposicaoModality = modalities.find(m => m.billingType === 'reposicao');
-  const configuredAdditionalFee = reposicaoModality?.additionalTeacherFee || 35.00;
+  const reposicaoModality =
+    modalities.find(m => m.billingType === 'reposicao' && m.active) ||
+    modalities.find(m => m.billingType === 'reposicao');
+  const configuredAdditionalFee =
+    typeof reposicaoModality?.additionalTeacherFee === 'number' && reposicaoModality.additionalTeacherFee >= 0
+      ? reposicaoModality.additionalTeacherFee
+      : 15.00;
 
   const isDifferentInstructor = targetInstructorId !== sourceSession.instructorId;
   const additionalCommission = isDifferentInstructor ? configuredAdditionalFee : 0;
@@ -244,16 +249,24 @@ export const RemarcarHorarioModal: React.FC<RemarcarHorarioModalProps> = ({
             <div className="p-3.5 rounded-xl bg-purple-50 border border-purple-200 space-y-1.5 text-purple-950">
               <div className="flex items-center gap-2 font-bold text-xs">
                 <Sparkles className="w-4 h-4 text-purple-600 shrink-0" />
-                <span>Aula de Reposição com Professor Substituto!</span>
+                <span>Aula de Reposição com Professor Substituto (Rateio)!</span>
               </div>
               <p className="text-[11px] text-purple-800 leading-relaxed">
-                O aluno terá sua aula com <strong>{selectedInstructor.name}</strong> (diferente da professora original {originalInstructor.name}).
+                O aluno terá sua aula com <strong>{selectedInstructor.name}</strong> (diferente do professor original {originalInstructor.name}).
               </p>
-              <div className="pt-1.5 border-t border-purple-200 flex items-center justify-between text-xs font-bold text-purple-900">
-                <span>Adicional a Creditar na Comissão do Substituto:</span>
-                <span className="font-mono text-sm font-extrabold text-purple-950">
-                  + R$ {configuredAdditionalFee.toFixed(2)}
-                </span>
+              <div className="pt-1.5 border-t border-purple-200 space-y-1 text-xs font-bold">
+                <div className="flex items-center justify-between text-purple-900">
+                  <span>Crédito na Comissão do Substituto ({selectedInstructor.name}):</span>
+                  <span className="font-mono text-sm font-extrabold text-purple-950">
+                    + R$ {configuredAdditionalFee.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-rose-800">
+                  <span>Desconto na Comissão Original ({originalInstructor.name}):</span>
+                  <span className="font-mono text-sm font-extrabold text-rose-700">
+                    - R$ {configuredAdditionalFee.toFixed(2)}
+                  </span>
+                </div>
               </div>
             </div>
           ) : (

@@ -17,7 +17,10 @@ import { Instructor, Student, AgendaClassSession, Modality, MonthlyCommissionClo
 import { calculateInstructorCommission } from '../../utils/commissionCalculator';
 import { getInstructorShareForEnrollment } from '../../utils/enrollmentSchedule';
 import { getStudentEnrollments } from '../../utils/studentEnrollments';
-import { isEnrollmentActiveInPeriod } from '../../utils/billingStatus';
+import {
+  isEnrollmentActiveInPeriod,
+  resolveEnrollmentCommissionBaseForPeriod,
+} from '../../utils/billingStatus';
 
 interface ProfessoresViewProps {
   instructors: Instructor[];
@@ -177,8 +180,12 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
 
           const totalEnrollmentRevenue = commissionData.revenueGenerated;
           const estimatedCommission = commissionData.totalMonthlyCommission + commissionData.totalSingleClassesCommission;
-          const totalReplacementCommission = commissionData.totalReplacementCommission;
-          const replacementSlotsCount = commissionData.rows.filter(r => r.type === 'reposicao').length;
+          const replacementCreditRows = commissionData.rows.filter(r => r.type === 'reposicao');
+          const replacementDeductionRows = commissionData.rows.filter(r => r.type === 'reposicao_desconto');
+          const replacementCreditSum = replacementCreditRows.reduce((acc, r) => acc + r.commissionAmount, 0);
+          const replacementDeductionSum = replacementDeductionRows.reduce((acc, r) => acc + r.commissionAmount, 0);
+          const replacementSlotsCount = replacementCreditRows.length;
+          const replacementDeductionsCount = replacementDeductionRows.length;
           const totalFinalCommission = commissionData.totalFinalCommission;
           const isClosedThisMonth = commissionData.isClosed;
 
@@ -269,7 +276,7 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
                         </strong>
                       </div>
 
-                      {totalReplacementCommission > 0 && (
+                      {replacementSlotsCount > 0 && (
                         <div className="p-2 rounded-lg bg-purple-100/70 border border-purple-200 text-purple-950 flex items-center justify-between">
                           <div>
                             <span className="font-bold block text-[11px]">
@@ -280,7 +287,23 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
                             </span>
                           </div>
                           <span className="font-mono font-extrabold text-purple-900">
-                            + R$ {totalReplacementCommission.toFixed(2)}
+                            + R$ {replacementCreditSum.toFixed(2)}
+                          </span>
+                        </div>
+                      )}
+
+                      {replacementDeductionsCount > 0 && (
+                        <div className="p-2 rounded-lg bg-rose-100/70 border border-rose-200 text-rose-950 flex items-center justify-between">
+                          <div>
+                            <span className="font-bold block text-[11px]">
+                              - Rateio Reposições ({replacementDeductionsCount} aula{replacementDeductionsCount > 1 ? 's' : ''}):
+                            </span>
+                            <span className="text-[10px] text-rose-700">
+                              Reposta(s) por outro professor
+                            </span>
+                          </div>
+                          <span className="font-mono font-extrabold text-rose-800">
+                            - R$ {Math.abs(replacementDeductionSum).toFixed(2)}
                           </span>
                         </div>
                       )}
@@ -349,9 +372,15 @@ export const ProfessoresView: React.FC<ProfessoresViewProps> = ({
                                 r.studentId === s.id &&
                                 r.modalityName === enr.modalityName
                             );
+                          const fallbackBaseFee = resolveEnrollmentCommissionBaseForPeriod(
+                            enr,
+                            currentMonth,
+                            currentYear,
+                            s.createdAt
+                          ).baseFee;
                           const commVal = rowOverride
                             ? rowOverride.commissionAmount
-                            : ((enr.monthlyFee || 0) * shareInfo.share * inst.commissionPercentage) / 100;
+                            : (fallbackBaseFee * shareInfo.share * inst.commissionPercentage) / 100;
                           return (
                             <div key={`${s.id}::${enrId}`} className="text-[11px] text-zinc-700 flex justify-between items-center gap-2 bg-zinc-50 p-1.5 rounded">
                               <div className="min-w-0">

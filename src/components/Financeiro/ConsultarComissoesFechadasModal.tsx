@@ -51,9 +51,12 @@ const formatIsoToPtBr = (dateStr?: string): string => {
   return parsed.toLocaleDateString('pt-BR');
 };
 
-const formatItemTypeLabel = (type: 'mensalidade' | 'aula_avulsa' | 'reposicao'): string => {
+const formatItemTypeLabel = (
+  type: 'mensalidade' | 'aula_avulsa' | 'reposicao' | 'reposicao_desconto'
+): string => {
   if (type === 'mensalidade') return 'Matrícula Regular';
   if (type === 'reposicao') return 'Reposição';
+  if (type === 'reposicao_desconto') return 'Desconto Reposição';
   return 'Aula Avulsa';
 };
 
@@ -356,8 +359,16 @@ export const ConsultarComissoesFechadasModal: React.FC<
                       <span className="text-[10px] text-zinc-500 font-semibold block">
                         Reposições
                       </span>
-                      <span className="font-mono font-bold text-sm text-purple-800 tabular-nums">
-                        R$ {formatBRL(selectedClosing.totalReplacementCommission)}
+                      <span
+                        className={`font-mono font-bold text-sm tabular-nums ${
+                          selectedClosing.totalReplacementCommission < 0
+                            ? 'text-rose-700'
+                            : 'text-purple-800'
+                        }`}
+                      >
+                        {selectedClosing.totalReplacementCommission < 0
+                          ? `- R$ ${formatBRL(Math.abs(selectedClosing.totalReplacementCommission))}`
+                          : `R$ ${formatBRL(selectedClosing.totalReplacementCommission)}`}
                       </span>
                     </div>
                     <div className="p-2.5 rounded-xl bg-white border border-zinc-200">
@@ -439,6 +450,8 @@ export const ConsultarComissoesFechadasModal: React.FC<
                                       className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
                                         item.type === 'reposicao'
                                           ? 'bg-purple-100 text-purple-800'
+                                          : item.type === 'reposicao_desconto'
+                                          ? 'bg-rose-100 text-rose-800'
                                           : item.type === 'aula_avulsa'
                                           ? 'bg-blue-100 text-blue-800'
                                           : 'bg-teal-100 text-teal-800'
@@ -456,8 +469,14 @@ export const ConsultarComissoesFechadasModal: React.FC<
                                       {item.details}
                                     </span>
                                   </td>
-                                  <td className="py-2 px-3 text-right font-mono font-bold text-teal-800 tabular-nums">
-                                    R$ {formatBRL(item.commissionAmount)}
+                                  <td
+                                    className={`py-2 px-3 text-right font-mono font-bold tabular-nums ${
+                                      item.commissionAmount < 0 ? 'text-rose-700' : 'text-teal-800'
+                                    }`}
+                                  >
+                                    {item.commissionAmount < 0
+                                      ? `- R$ ${formatBRL(Math.abs(item.commissionAmount))}`
+                                      : `R$ ${formatBRL(item.commissionAmount)}`}
                                   </td>
                                 </tr>
                               ))

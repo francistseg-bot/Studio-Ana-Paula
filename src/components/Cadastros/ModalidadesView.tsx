@@ -77,7 +77,7 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
     semestral: '',
     anual: '',
   });
-  const [additionalTeacherFee, setAdditionalTeacherFee] = useState('35.00');
+  const [additionalTeacherFee, setAdditionalTeacherFee] = useState('15.00');
   const [description, setDescription] = useState('');
 
   // Organização, Filtro por Tipo e Ordenação
@@ -139,7 +139,7 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
       semestral: '',
       anual: '',
     });
-    setAdditionalTeacherFee('35.00');
+    setAdditionalTeacherFee('15.00');
     setDescription('');
     setIsModalOpen(true);
   };
@@ -194,7 +194,7 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
       });
     }
 
-    setAdditionalTeacherFee(mod.additionalTeacherFee ? mod.additionalTeacherFee.toString() : '35.00');
+    setAdditionalTeacherFee(typeof mod.additionalTeacherFee === 'number' ? mod.additionalTeacherFee.toString() : '15.00');
     setDescription(mod.description || '');
     setIsModalOpen(true);
   };
@@ -820,19 +820,19 @@ export const ModalidadesView: React.FC<ModalidadesViewProps> = ({
               {billingType === 'reposicao' && (
                 <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200 space-y-2">
                   <label className="text-purple-950 font-bold block text-xs">
-                    Valor Adicional na Comissão do Professor Substituto (R$) *
+                    Valor do Rateio na Reposição por Outro Professor (R$) *
                   </label>
                   <input
                     type="number"
                     step="0.01"
                     required
-                    placeholder="35.00"
+                    placeholder="15.00"
                     value={additionalTeacherFee}
                     onChange={(e) => setAdditionalTeacherFee(e.target.value)}
                     className="w-full bg-white border border-purple-300 rounded-lg p-2 text-zinc-900 focus:outline-none focus:ring-1 focus:ring-purple-600 font-mono font-bold text-sm"
                   />
                   <p className="text-[11px] text-purple-800 leading-tight">
-                    Este valor será somado diretamente na comissão do professor que realizar a reposição de um aluno remarcado de outro professor.
+                    Este valor será creditado na comissão do professor substituto que executar a reposição e descontado da comissão do professor originalmente vinculado à matrícula (rateio sem duplicidade).
                   </p>
                 </div>
               )}

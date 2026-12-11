@@ -35,11 +35,13 @@ interface JsPdfWithAutoTable extends jsPDF {
   };
 }
 
-const formatBRL = (value: number): string =>
-  `R$ ${value.toLocaleString('pt-BR', {
+const formatBRL = (value: number): string => {
+  const absFormatted = Math.abs(value).toLocaleString('pt-BR', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })}`;
+  });
+  return value < 0 ? `- R$ ${absFormatted}` : `R$ ${absFormatted}`;
+};
 
 const formatIsoToPtBr = (dateStr?: string): string => {
   if (!dateStr) return '-';
@@ -62,6 +64,7 @@ const sanitizeFilePart = (text: string): string =>
 const formatTypeLabel = (type: AttendedStudentCommissionItem['type']): string => {
   if (type === 'mensalidade') return 'Matrícula Regular';
   if (type === 'reposicao') return 'Reposição';
+  if (type === 'reposicao_desconto') return 'Desc. Reposição';
   return 'Aula Avulsa';
 };
 
@@ -376,6 +379,16 @@ function renderSingleInstructorReportSection(
       4: { cellWidth: 'auto' },
       5: { cellWidth: 19, halign: 'center' },
       6: { cellWidth: 25, halign: 'right', fontStyle: 'bold' },
+    },
+    didParseCell: (hookData) => {
+      if (hookData.section === 'body') {
+        const rawItem = sortedAttendedStudents[hookData.row.index];
+        if (rawItem && (rawItem.type === 'reposicao_desconto' || rawItem.commissionAmount < 0)) {
+          if (hookData.column.index === 2 || hookData.column.index === 6) {
+            hookData.cell.styles.textColor = [190, 18, 60];
+          }
+        }
+      }
     },
   });
 

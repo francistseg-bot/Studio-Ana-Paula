@@ -1,6 +1,8 @@
 import {
   AgendaClassSession,
   AttendedStudentCommissionItem,
+  ClassStudentSlot,
+  CommissionCalculationBasis,
   CommissionOverridesMap,
   Instructor,
   Modality,
@@ -8,8 +10,10 @@ import {
   Student,
 } from '../types/studio';
 import { getInstructorShareForEnrollment } from './enrollmentSchedule';
-import { getEnrollmentCommissionBaseFee } from './enrollmentPricing';
-import { isEnrollmentActiveInPeriod } from './billingStatus';
+import {
+  isEnrollmentActiveInPeriod,
+  resolveEnrollmentCommissionBaseForPeriod,
+} from './billingStatus';
 import { getMonthCalendarBounds } from './financialPeriod';
 import { getStudentEnrollments } from './studentEnrollments';
 
@@ -17,9 +21,10 @@ export interface CalculatedCommissionRow {
   itemKey: string;
   studentId: string;
   studentName: string;
-  type: 'mensalidade' | 'aula_avulsa' | 'reposicao';
+  type: 'mensalidade' | 'aula_avulsa' | 'reposicao' | 'reposicao_desconto';
   modalityName: string;
   monthlyFeeReference?: number;
+  commissionBasis?: CommissionCalculationBasis;
   primaryInstructorName?: string;
   defaultAmount: number;
   commissionAmount: number;
@@ -151,7 +156,15 @@ export function calculateInstructorCommission(params: {
 
   const revenueGenerated = Math.round(
     assignedEntries.reduce(
-      (acc, entry) => acc + getEnrollmentCommissionBaseFee(entry.enrollment) * entry.shareInfo.share,
+      (acc, entry) =>
+        acc +
+        resolveEnrollmentCommissionBaseForPeriod(
+          entry.enrollment,
+          month,
+          year,
+          entry.student.createdAt
+        ).baseFee *
+          entry.shareInfo.share,
       0
     ) * 100
   ) / 100;
@@ -206,7 +219,13 @@ export function calculateInstructorCommission(params: {
 
   // 1. Matrículas Ativas Vinculadas a este Professor (múltiplas modalidades somadas + rateio por professor)
   assignedEntries.forEach(({ student: st, enrollment, enrollmentId, totalEnrollmentsCount, shareInfo }) => {
-    const fee = getEnrollmentCommissionBaseFee(enrollment);
+    const commBaseInfo = resolveEnrollmentCommissionBaseForPeriod(
+      enrollment,
+      month,
+      year,
+      st.createdAt
+    );
+    const fee = commBaseInfo.baseFee;
     const proportionalFee = Math.round(fee * shareInfo.share * 100) / 100;
     const defaultAmount = Math.round(((proportionalFee * commPct) / 100) * 100) / 100;
 
@@ -236,9 +255,14 @@ export function calculateInstructorCommission(params: {
 
     const isShared = shareInfo.share < 0.999;
     const slotsDesc = shareInfo.slots.map(sl => `${sl.day.slice(0, 3)} ${sl.time}`).join(', ');
-    const baseDetails = isShared
-      ? `Rateio ${shareInfo.slotCount}/${shareInfo.totalSlots} aulas${slotsDesc ? ` (${slotsDesc})` : ''} · Comissão ${commPct}%`
-      : `Comissão Contratual (${commPct}%)`;
+    const baseDetails =
+      commBaseInfo.basis === 'valor_pago'
+        ? isShared
+          ? `Rateio ${shareInfo.slotCount}/${shareInfo.totalSlots} aulas${slotsDesc ? ` (${slotsDesc})` : ''} · Comissão sobre valor pago (${commPct}%)`
+          : `Comissão sobre valor pago (${commPct}%)`
+        : isShared
+          ? `Rateio ${shareInfo.slotCount}/${shareInfo.totalSlots} aulas${slotsDesc ? ` (${slotsDesc})` : ''} · Comissão ${commPct}%`
+          : `Comissão Contratual (${commPct}%)`;
     const details = isOverridden
       ? `${override?.notes?.trim() ? override.notes.trim() : baseDetails} · Ajuste manual`
       : baseDetails;
@@ -250,6 +274,7 @@ export function calculateInstructorCommission(params: {
       type: 'mensalidade',
       modalityName: enrollment.modalityName || 'Pilates Regular',
       monthlyFeeReference: proportionalFee,
+      commissionBasis: commBaseInfo.basis,
       defaultAmount,
       commissionAmount: finalAmount,
       isOverridden,
@@ -259,13 +284,40 @@ export function calculateInstructorCommission(params: {
     });
   });
 
-  // 2. Aulas de Reposição Atendidas (Alunos vindos de outro professor)
+  // 2. Rateio de Aulas de Reposição entre Professores (Mesma regra para crédito do substituto e desconto na origem)
+  const reposicaoMod =
+    modalities.find(m => m.billingType === 'reposicao' && m.active) ||
+    modalities.find(m => m.billingType === 'reposicao');
+  const configuredReplacementFee =
+    typeof reposicaoMod?.additionalTeacherFee === 'number' && reposicaoMod.additionalTeacherFee >= 0
+      ? reposicaoMod.additionalTeacherFee
+      : 15.0;
+
+  const isEligibleCrossInstructorReplacement = (
+    sess: AgendaClassSession,
+    slot: ClassStudentSlot
+  ): boolean =>
+    Boolean(
+      slot.isReplacement &&
+        slot.attendanceStatus !== 'remarcado' &&
+        slot.originalInstructorId &&
+        slot.originalInstructorId !== sess.instructorId
+    );
+
+  const resolveSlotReplacementFee = (slot: ClassStudentSlot): number => {
+    if (typeof slot.additionalCommissionPaid === 'number' && slot.additionalCommissionPaid > 0) {
+      return slot.additionalCommissionPaid;
+    }
+    return configuredReplacementFee;
+  };
+
+  // 2A. Aulas de Reposição Atendidas pelo Professor Substituto (+ R$ 15,00 ou valor configurado)
   agendaSessions.forEach(sess => {
     if (sess.instructorId !== instructor.id || !isSessionInPeriod(sess.date, month, year)) return;
 
     sess.students.forEach(slot => {
-      if (slot.isReplacement && slot.originalInstructorId && slot.originalInstructorId !== instructor.id) {
-        const defaultAmount = slot.additionalCommissionPaid || 35.0;
+      if (isEligibleCrossInstructorReplacement(sess, slot)) {
+        const defaultAmount = Math.round(resolveSlotReplacementFee(slot) * 100) / 100;
         const itemKey = `reposicao__${sess.id}__${slot.id}`;
         const override = overridesForInstructor[itemKey];
         const hasCustom = override && typeof override.customAmount === 'number';
@@ -279,7 +331,7 @@ export function calculateInstructorCommission(params: {
         defaultTotal += defaultAmount;
         sumReplacement += finalAmount;
 
-        const baseDetails = `Reposição realizada (${slot.originalInstructorName ? `de ${slot.originalInstructorName}` : 'outro professor'})`;
+        const baseDetails = `Reposição realizada (${slot.originalInstructorName ? `matrícula de ${slot.originalInstructorName}` : 'outro professor'})`;
         const details = isOverridden
           ? `${override?.notes?.trim() ? override.notes.trim() : baseDetails} · Ajuste manual`
           : baseDetails;
@@ -289,8 +341,53 @@ export function calculateInstructorCommission(params: {
           studentId: slot.studentId,
           studentName: slot.studentName,
           type: 'reposicao',
-          modalityName: 'Aula de Reposição',
+          modalityName: slot.modalityName ? `Reposição · ${slot.modalityName}` : 'Aula de Reposição',
           primaryInstructorName: slot.originalInstructorName,
+          defaultAmount,
+          commissionAmount: finalAmount,
+          isOverridden,
+          isManualAddition: false,
+          details,
+          notes: override?.notes,
+          date: sess.date ? `${sess.date.split('-').reverse().join('/')} às ${sess.time}` : undefined,
+        });
+      }
+    });
+  });
+
+  // 2B. Desconto na Comissão do Professor Original quando o aluno realiza reposição com outro professor (- R$ 15,00 / rateio)
+  agendaSessions.forEach(sess => {
+    if (!isSessionInPeriod(sess.date, month, year)) return;
+
+    sess.students.forEach(slot => {
+      if (isEligibleCrossInstructorReplacement(sess, slot) && slot.originalInstructorId === instructor.id) {
+        const feeMagnitude = Math.round(resolveSlotReplacementFee(slot) * 100) / 100;
+        const defaultAmount = -feeMagnitude;
+        const itemKey = `reposicao_desconto__${sess.id}__${slot.id}`;
+        const override = overridesForInstructor[itemKey];
+        const hasCustom = override && typeof override.customAmount === 'number';
+        const finalAmount = hasCustom ? override.customAmount : defaultAmount;
+        const isOverridden = hasCustom && (Math.abs(finalAmount - defaultAmount) > 0.009 || !!override?.notes?.trim());
+
+        if (isOverridden) {
+          hasManualOverrides = true;
+        }
+
+        defaultTotal += defaultAmount;
+        sumReplacement += finalAmount;
+
+        const baseDetails = `Desconto por reposição executada por ${sess.instructorName || 'outro professor'}${slot.modalityName ? ` (${slot.modalityName})` : ''}`;
+        const details = isOverridden
+          ? `${override?.notes?.trim() ? override.notes.trim() : baseDetails} · Ajuste manual`
+          : baseDetails;
+
+        rows.push({
+          itemKey,
+          studentId: slot.studentId,
+          studentName: slot.studentName,
+          type: 'reposicao_desconto',
+          modalityName: slot.modalityName ? `Desconto Reposição · ${slot.modalityName}` : 'Desconto Reposição',
+          primaryInstructorName: sess.instructorName,
           defaultAmount,
           commissionAmount: finalAmount,
           isOverridden,
@@ -362,7 +459,12 @@ export function calculateInstructorCommission(params: {
     if (alreadyPrimary) return;
 
     const fee = studentEnrollments.length > 0
-      ? studentEnrollments.reduce((acc, e) => acc + getEnrollmentCommissionBaseFee(e), 0)
+      ? studentEnrollments.reduce(
+          (acc, e) =>
+            acc +
+            resolveEnrollmentCommissionBaseForPeriod(e, month, year, studentObj?.createdAt).baseFee,
+          0
+        )
       : undefined;
     const primaryInst = studentEnrollments.length > 0
       ? Array.from(new Set(studentEnrollments.map(e => e.instructorName).filter(Boolean))).join(' / ')
@@ -438,7 +540,10 @@ export function calculateInstructorCommission(params: {
     return item;
   });
 
-  const totalFinalCommission = Math.round((sumMonthly + sumReplacement + sumSingle) * 100) / 100;
+  const totalFinalCommission = Math.max(
+    0,
+    Math.round((sumMonthly + sumReplacement + sumSingle) * 100) / 100
+  );
 
   return {
     isClosed: false,
@@ -448,7 +553,7 @@ export function calculateInstructorCommission(params: {
     rows,
     attendedStudents,
     revenueGenerated,
-    defaultTotal: Math.round(defaultTotal * 100) / 100,
+    defaultTotal: Math.max(0, Math.round(defaultTotal * 100) / 100),
     totalMonthlyCommission: Math.round(sumMonthly * 100) / 100,
     totalSingleClassesCommission: Math.round(sumSingle * 100) / 100,
     totalReplacementCommission: Math.round(sumReplacement * 100) / 100,

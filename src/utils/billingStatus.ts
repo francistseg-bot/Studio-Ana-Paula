@@ -1,4 +1,5 @@
 import {
+  CommissionCalculationBasis,
   Enrollment,
   Expense,
   MonthlyEnrollmentPaymentRecord,
@@ -25,6 +26,7 @@ export interface BillingEvaluation {
   discountAmount?: number;
   paymentDate?: string;
   paymentMethod?: PaymentMethod;
+  commissionBasis?: CommissionCalculationBasis;
 }
 
 export interface ExpensePeriodEvaluation {
@@ -208,6 +210,7 @@ export function getMonthlyPaymentRecordForPeriod(
           discountAmount: enrollment.discountAmount,
           paymentDate: enrollment.paymentDate,
           paymentMethod: enrollment.paymentMethod,
+          ...(enrollment.commissionBasis ? { commissionBasis: enrollment.commissionBasis } : {}),
         };
       }
     } else {
@@ -224,6 +227,7 @@ export function getMonthlyPaymentRecordForPeriod(
           effectivePaidAmount: enrollment.effectivePaidAmount,
           discountAmount: enrollment.discountAmount,
           paymentMethod: enrollment.paymentMethod,
+          ...(enrollment.commissionBasis ? { commissionBasis: enrollment.commissionBasis } : {}),
         };
       }
     }
@@ -288,6 +292,7 @@ export function getEffectiveBillingStatusForPeriod(
       discountAmount,
       paymentDate: record.paymentDate,
       paymentMethod: record.paymentMethod,
+      commissionBasis: record.commissionBasis,
     };
   }
 
@@ -310,6 +315,68 @@ export function getEffectiveBillingStatusForPeriod(
     daysUntilDue: Math.max(0, diffDaysIso(todayIso, dueDateIso)),
     daysOverdue: 0,
     periodKey,
+  };
+}
+
+export interface EnrollmentCommissionBaseInfo {
+  baseFee: number;
+  basis: CommissionCalculationBasis;
+  originalFee: number;
+  effectivePaidAmount?: number;
+  isPaid: boolean;
+}
+
+/**
+ * Resolve a base de cálculo (R$) da comissão do professor para uma matrícula na competência (Mês/Ano):
+ * - Padrão ('matricula'): valor integral original da matrícula.
+ * - Opcional ('valor_pago'): valor efetivamente pago registrado na baixa daquele mês (ex: meses proporcionais como Dezembro).
+ */
+export function resolveEnrollmentCommissionBaseForPeriod(
+  enrollment: Enrollment,
+  month: number,
+  year: number,
+  studentCreatedAt?: string,
+  referenceDate: Date = new Date()
+): EnrollmentCommissionBaseInfo {
+  const originalFee = getEnrollmentOriginalFee(enrollment);
+  if (enrollment.isTrialClass) {
+    return {
+      baseFee: 0,
+      basis: 'matricula',
+      originalFee: 0,
+      isPaid: true,
+    };
+  }
+
+  const billing = getEffectiveBillingStatusForPeriod(
+    enrollment,
+    month,
+    year,
+    studentCreatedAt,
+    referenceDate
+  );
+
+  if (
+    billing.status === 'pago' &&
+    billing.commissionBasis === 'valor_pago' &&
+    typeof billing.effectivePaidAmount === 'number'
+  ) {
+    const paidBase = roundCurrency(Math.max(0, billing.effectivePaidAmount));
+    return {
+      baseFee: paidBase,
+      basis: 'valor_pago',
+      originalFee,
+      effectivePaidAmount: paidBase,
+      isPaid: true,
+    };
+  }
+
+  return {
+    baseFee: originalFee,
+    basis: 'matricula',
+    originalFee,
+    effectivePaidAmount: billing.status === 'pago' ? billing.effectivePaidAmount : undefined,
+    isPaid: billing.status === 'pago',
   };
 }
 

@@ -134,7 +134,8 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
     rawValue: string
   ) => {
     const normalized = rawValue.replace(',', '.');
-    const parsed = normalized === '' ? 0 : Math.max(0, parseFloat(normalized) || 0);
+    const magnitude = normalized === '' ? 0 : Math.max(0, parseFloat(normalized) || 0);
+    const parsed = row.type === 'reposicao_desconto' ? -magnitude : magnitude;
 
     setDraftOverrides(prev => {
       const next = { ...prev };
@@ -433,7 +434,9 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
                                   ? 'bg-teal-50 text-teal-800 border border-teal-200/70'
                                   : row.type === 'reposicao'
                                     ? 'bg-purple-50 text-purple-800 border border-purple-200/70'
-                                    : 'bg-amber-50 text-amber-800 border border-amber-200/70'
+                                    : row.type === 'reposicao_desconto'
+                                      ? 'bg-rose-50 text-rose-800 border border-rose-200/80'
+                                      : 'bg-amber-50 text-amber-800 border border-amber-200/70'
                             }`}
                           >
                             {row.isManualAddition ? 'Atendimento Compartilhado' : row.modalityName}
@@ -448,7 +451,9 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
                         <div className="text-[11px] text-zinc-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                           {row.monthlyFeeReference !== undefined && (
                             <span>
-                              Mensalidade contrato:{' '}
+                              {row.commissionBasis === 'valor_pago'
+                                ? 'Base (Valor Pago): '
+                                : 'Mensalidade contrato: '}
                               <strong className="font-mono text-zinc-700">
                                 R$ {row.monthlyFeeReference.toFixed(2)}
                               </strong>
@@ -456,15 +461,19 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
                           )}
                           {!row.isManualAddition && (
                             <span>
-                              Padrão ({row.type === 'reposicao' ? 'adicional' : `${instructor.commissionPercentage}%`}):{' '}
-                              <strong className="font-mono text-zinc-700">
-                                R$ {row.defaultAmount.toFixed(2)}
+                              Padrão ({row.type === 'reposicao' ? 'adicional' : row.type === 'reposicao_desconto' ? 'desconto/rateio' : `${instructor.commissionPercentage}%`}):{' '}
+                              <strong className={`font-mono ${row.defaultAmount < 0 ? 'text-rose-700' : 'text-zinc-700'}`}>
+                                {row.defaultAmount < 0
+                                  ? `- R$ ${Math.abs(row.defaultAmount).toFixed(2)}`
+                                  : `R$ ${row.defaultAmount.toFixed(2)}`}
                               </strong>
                             </span>
                           )}
                           {row.primaryInstructorName && (
                             <span className="text-indigo-700 font-medium">
-                              Prof. principal: {row.primaryInstructorName}
+                              {row.type === 'reposicao_desconto'
+                                ? `Prof. substituto: ${row.primaryInstructorName}`
+                                : `Prof. principal: ${row.primaryInstructorName}`}
                             </span>
                           )}
                           {row.date && (
@@ -489,32 +498,42 @@ export const EditarComissaoAlunosModal: React.FC<EditarComissaoAlunosModalProps>
                       {/* Campo de Edição do Valor da Comissão (R$) */}
                       <div className="flex items-center gap-2 shrink-0">
                         <div className="flex flex-col items-end">
-                          <label className="text-[10px] font-bold uppercase text-zinc-500 mb-0.5">
-                            Comissão (R$)
+                          <label className={`text-[10px] font-bold uppercase mb-0.5 ${row.type === 'reposicao_desconto' ? 'text-rose-700' : 'text-zinc-500'}`}>
+                            {row.type === 'reposicao_desconto' ? 'Desconto Rateio (-R$)' : 'Comissão (R$)'}
                           </label>
                           {calc.isClosed ? (
-                            <div className="font-mono font-extrabold text-sm text-zinc-900 px-3 py-2 bg-zinc-100 rounded-xl border border-zinc-200">
-                              R$ {row.commissionAmount.toFixed(2)}
+                            <div className={`font-mono font-extrabold text-sm px-3 py-2 bg-zinc-100 rounded-xl border border-zinc-200 ${row.commissionAmount < 0 ? 'text-rose-700' : 'text-zinc-900'}`}>
+                              {row.commissionAmount < 0
+                                ? `- R$ ${Math.abs(row.commissionAmount).toFixed(2)}`
+                                : `R$ ${row.commissionAmount.toFixed(2)}`}
                             </div>
                           ) : (
                             <div className="flex items-center gap-1.5">
                               <div className="relative">
-                                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 font-mono font-bold text-xs">
-                                  R$
+                                <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 font-mono font-bold text-xs ${row.type === 'reposicao_desconto' ? 'text-rose-600' : 'text-zinc-400'}`}>
+                                  {row.type === 'reposicao_desconto' ? '-R$' : 'R$'}
                                 </span>
                                 <input
                                   type="number"
                                   step="0.01"
                                   min="0"
                                   value={
-                                    draftOverrides[row.itemKey]?.customAmount !== undefined
+                                    row.type === 'reposicao_desconto'
+                                      ? Math.abs(
+                                          draftOverrides[row.itemKey]?.customAmount !== undefined
+                                            ? draftOverrides[row.itemKey].customAmount
+                                            : row.commissionAmount
+                                        )
+                                      : draftOverrides[row.itemKey]?.customAmount !== undefined
                                       ? draftOverrides[row.itemKey].customAmount
                                       : row.commissionAmount
                                   }
                                   onChange={e => handleAmountChange(row, e.target.value)}
-                                  className={`w-32 pl-8 pr-2.5 py-2 rounded-xl border font-mono font-bold text-sm text-right focus:outline-none focus:ring-2 min-h-[40px] ${
+                                  className={`w-32 pl-9 pr-2.5 py-2 rounded-xl border font-mono font-bold text-sm text-right focus:outline-none focus:ring-2 min-h-[40px] ${
                                     row.isOverridden
                                       ? 'bg-amber-50 border-amber-400 text-amber-950 focus:ring-amber-500/30'
+                                      : row.type === 'reposicao_desconto'
+                                      ? 'bg-rose-50/70 border-rose-300 text-rose-800 focus:ring-rose-500/30'
                                       : 'bg-white border-zinc-300 text-zinc-900 focus:ring-purple-500/30'
                                   }`}
                                 />

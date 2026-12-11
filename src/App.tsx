@@ -42,7 +42,8 @@ import {
   StudentCommissionOverride,
   MonthlyEnrollmentPaymentRecord,
   MonthlyExpensePaymentRecord,
-  StudioUnitId
+  StudioUnitId,
+  CommissionCalculationBasis
 } from './types/studio';
 
 import { 
@@ -1061,7 +1062,8 @@ export default function App() {
     paymentDate?: string,
     paymentMethod?: PaymentMethod,
     targetPeriod?: { month: number; year: number },
-    targetEnrollmentId?: string
+    targetEnrollmentId?: string,
+    commissionBasis?: CommissionCalculationBasis
   ) => {
     const now = new Date();
     const todayIso = toLocalIsoDate(now);
@@ -1108,11 +1110,14 @@ export default function App() {
             discountAmount: enr.discountAmount,
             paymentDate: enr.paymentDate,
             paymentMethod: enr.paymentMethod,
+            ...(enr.commissionBasis ? { commissionBasis: enr.commissionBasis } : {}),
           };
         }
       }
 
       let periodRecord: MonthlyEnrollmentPaymentRecord;
+      const resolvedBasis: CommissionCalculationBasis =
+        commissionBasis === 'valor_pago' ? 'valor_pago' : 'matricula';
 
       if (explicitPaidAmount !== undefined) {
         const finalDate = paymentDate || todayIso;
@@ -1127,6 +1132,7 @@ export default function App() {
           discountAmount: discount,
           paymentDate: finalDate,
           paymentMethod: finalMethod,
+          commissionBasis: resolvedBasis,
         };
       } else if (isCurrentlyPaid) {
         const unpaidStatus = todayIso > billing.dueDateIso ? 'atrasado' : 'pendente';
@@ -1149,6 +1155,7 @@ export default function App() {
           discountAmount: discount,
           paymentDate: paymentDate || todayIso,
           paymentMethod: finalMethod,
+          commissionBasis: resolvedBasis,
         };
       }
 
@@ -1171,7 +1178,13 @@ export default function App() {
         ? 'atrasado'
         : 'pendente';
 
-      return {
+      const nextCommissionBasis = isCurrentMonthPeriod
+        ? periodRecord.commissionBasis
+        : currentEval.status === 'pago'
+        ? currentEval.commissionBasis
+        : undefined;
+
+      const updatedEnr: Enrollment = {
         ...enr,
         monthlyPayments: nextMonthlyPayments,
         paymentStatus: topLevelStatus,
@@ -1196,6 +1209,12 @@ export default function App() {
           ? currentEval.paymentMethod
           : undefined,
       };
+      if (nextCommissionBasis) {
+        updatedEnr.commissionBasis = nextCommissionBasis;
+      } else {
+        delete updatedEnr.commissionBasis;
+      }
+      return updatedEnr;
     };
 
     const applyStudentPaymentUpdate = (s: Student): Student => {
@@ -1868,8 +1887,8 @@ export default function App() {
               key={`receber-${activeUnit}`}
               students={students}
               instructors={instructors}
-              onTogglePaid={(studentId, paidAmount, paymentDate, paymentMethod, targetPeriod, targetEnrollmentId) =>
-                handleTogglePaymentStatus(studentId, paidAmount, paymentDate, paymentMethod, targetPeriod, targetEnrollmentId)
+              onTogglePaid={(studentId, paidAmount, paymentDate, paymentMethod, targetPeriod, targetEnrollmentId, commissionBasis) =>
+                handleTogglePaymentStatus(studentId, paidAmount, paymentDate, paymentMethod, targetPeriod, targetEnrollmentId, commissionBasis)
               }
               onUpdateFee={(studentId, newFee, dueDay, discountConfig, targetEnrollmentId) => {
                 const todayIso = toLocalIsoDate(new Date());

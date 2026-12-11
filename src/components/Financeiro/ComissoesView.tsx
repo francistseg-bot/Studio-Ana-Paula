@@ -207,7 +207,7 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
       instructorName: string;
       instructorCouncil: string;
       studentName: string;
-      type: 'mensalidade' | 'aula_avulsa' | 'reposicao';
+      type: 'mensalidade' | 'aula_avulsa' | 'reposicao' | 'reposicao_desconto';
       modalityName: string;
       details: string;
       date?: string;
@@ -714,8 +714,10 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                         R$ {calc.totalMonthlyCommission.toFixed(2)}
                       </td>
 
-                      <td className="p-3.5 font-mono text-zinc-700">
-                        R$ {extraComm.toFixed(2)}
+                      <td className={`p-3.5 font-mono ${extraComm < 0 ? 'text-rose-700 font-bold' : 'text-zinc-700'}`}>
+                        {extraComm < 0
+                          ? `- R$ ${Math.abs(extraComm).toFixed(2)}`
+                          : `R$ ${extraComm.toFixed(2)}`}
                       </td>
 
                       <td className="p-3.5 font-mono font-extrabold text-sm text-purple-950">
@@ -1025,7 +1027,12 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                   <div className="text-[11px] text-zinc-600 mt-0.5">
                     Matrículas: <strong className="font-mono">R$ {selectedCompiledClosing.totalMonthlyCommission.toFixed(2)}</strong>
                     {' · '}Avulsas: <strong className="font-mono">R$ {selectedCompiledClosing.totalSingleClassesCommission.toFixed(2)}</strong>
-                    {' · '}Reposições: <strong className="font-mono">R$ {selectedCompiledClosing.totalReplacementCommission.toFixed(2)}</strong>
+                    {' · '}Reposições:{' '}
+                    <strong className={`font-mono ${selectedCompiledClosing.totalReplacementCommission < 0 ? 'text-rose-700' : ''}`}>
+                      {selectedCompiledClosing.totalReplacementCommission < 0
+                        ? `- R$ ${Math.abs(selectedCompiledClosing.totalReplacementCommission).toFixed(2)}`
+                        : `R$ ${selectedCompiledClosing.totalReplacementCommission.toFixed(2)}`}
+                    </strong>
                   </div>
                 </div>
                 <div className="flex items-center gap-3">
@@ -1081,6 +1088,8 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                                 ? 'bg-teal-50 text-teal-800 border border-teal-200/70'
                                 : item.type === 'reposicao'
                                 ? 'bg-purple-50 text-purple-800 border border-purple-200/70'
+                                : item.type === 'reposicao_desconto'
+                                ? 'bg-rose-50 text-rose-800 border border-rose-200/70'
                                 : 'bg-amber-50 text-amber-800 border border-amber-200/70'
                             }`}
                           >
@@ -1091,8 +1100,10 @@ export const ComissoesView: React.FC<ComissoesViewProps> = ({
                         <td className="p-3 font-mono text-[11px] text-zinc-500">
                           {item.date || '-'}
                         </td>
-                        <td className="p-3 text-right font-mono font-bold text-zinc-900">
-                          R$ {item.commissionAmount.toFixed(2)}
+                        <td className={`p-3 text-right font-mono font-bold ${item.commissionAmount < 0 ? 'text-rose-700' : 'text-zinc-900'}`}>
+                          {item.commissionAmount < 0
+                            ? `- R$ ${Math.abs(item.commissionAmount).toFixed(2)}`
+                            : `R$ ${item.commissionAmount.toFixed(2)}`}
                         </td>
                       </tr>
                     ))

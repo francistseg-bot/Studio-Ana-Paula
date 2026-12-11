@@ -146,8 +146,8 @@ export const INITIAL_MODALITIES: Modality[] = [
     billingType: 'reposicao',
     daysPerWeek: 0,
     price: 0.00,
-    additionalTeacherFee: 35.00,
-    description: 'Aula avulsa de reposição para alunos com falta com aviso prévio quando realizada por outro professor.',
+    additionalTeacherFee: 15.00,
+    description: 'Aula avulsa de reposição para alunos com falta com aviso prévio quando realizada por outro professor (crédito ao substituto e desconto no professor de origem).',
     active: true
   },
   {

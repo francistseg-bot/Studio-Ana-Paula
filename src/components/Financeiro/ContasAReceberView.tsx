@@ -17,7 +17,7 @@ import {
   Banknote,
   CreditCard
 } from 'lucide-react';
-import { Student, Instructor, PaymentMethod } from '../../types/studio';
+import { CommissionCalculationBasis, Student, Instructor, PaymentMethod } from '../../types/studio';
 import { toLocalIsoDate } from '../../utils/agendaProjection';
 import {
   getEffectiveBillingStatusForPeriod,
@@ -45,6 +45,7 @@ import {
   roundCurrency,
 } from '../../utils/enrollmentPricing';
 import {
+  distributePaidAmountAcrossEnrollments,
   getStudentEnrollments,
   getStudentPeriodFinancialSummary,
   StudentPeriodFinancialSummary,
@@ -67,7 +68,8 @@ interface ContasAReceberViewProps {
     paymentDate?: string,
     paymentMethod?: PaymentMethod,
     targetPeriod?: { month: number; year: number },
-    targetEnrollmentId?: string
+    targetEnrollmentId?: string,
+    commissionBasis?: CommissionCalculationBasis
   ) => void;
   onUpdateFee?: (
     studentId: string,
@@ -112,6 +114,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
   const [discountAmountInput, setDiscountAmountInput] = useState<string>('0.00');
   const [effectivePaymentDate, setEffectivePaymentDate] = useState<string>(todayIso);
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<PaymentMethod>('Pix');
+  const [commissionBasis, setCommissionBasis] = useState<CommissionCalculationBasis>('matricula');
 
   // Modal para Edição da Mensalidade e Desconto Recorrente
   const [editModalStudent, setEditModalStudent] = useState<Student | null>(null);
@@ -199,12 +202,21 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
               ? todayIso
               : targetEval.billing.dueDateIso || periodBounds.endDateIso),
           paymentMethod: targetEval.billing.paymentMethod || ('Pix' as PaymentMethod),
+          commissionBasis:
+            targetEval.billing.status === 'pago' &&
+            targetEval.billing.commissionBasis === 'valor_pago'
+              ? ('valor_pago' as CommissionCalculationBasis)
+              : ('matricula' as CommissionCalculationBasis),
         };
       }
     }
 
     const isPaid = summary.status === 'pago';
     const currentPaid = isPaid ? summary.paidTotal : summary.discountedTotal;
+    const allUsingPaidBasis =
+      isPaid &&
+      summary.evaluations.length > 0 &&
+      summary.evaluations.every((ev) => ev.billing.commissionBasis === 'valor_pago');
     return {
       summary,
       targetEval: undefined,
@@ -218,6 +230,9 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
           ? todayIso
           : summary.earliestDueDateIso || periodBounds.endDateIso),
       paymentMethod: summary.paymentMethods[0] || ('Pix' as PaymentMethod),
+      commissionBasis: allUsingPaidBasis
+        ? ('valor_pago' as CommissionCalculationBasis)
+        : ('matricula' as CommissionCalculationBasis),
     };
   };
 
@@ -229,6 +244,8 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
     setDiscountAmountInput(punctualDiscount > 0 ? punctualDiscount.toFixed(2) : '0.00');
     setEffectivePaymentDate(info.paymentDate);
     setSelectedPaymentMethod(info.paymentMethod);
+    // Mantém padronizado com base no valor integral da matrícula em toda nova baixa
+    setCommissionBasis(info.isPaid ? info.commissionBasis : 'matricula');
   };
 
   const handleOpenBaixa = (student: Student, initialTargetId: 'ALL' | string = 'ALL') => {
@@ -277,7 +294,8 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
         effectivePaymentDate,
         selectedPaymentMethod,
         { month: selectedMonth, year: selectedYear },
-        baixaTargetId === 'ALL' ? undefined : baixaTargetId
+        baixaTargetId === 'ALL' ? undefined : baixaTargetId,
+        commissionBasis
       );
       setBaixaModalStudent(null);
     }
@@ -830,6 +848,15 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                               ))}
                             </div>
                           )}
+
+                          {evaluations.some((ev) => ev.billing.status === 'pago' && ev.billing.commissionBasis === 'valor_pago') && (
+                            <span
+                              className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/80"
+                              title="Comissão do professor calculada com base no valor efetivamente pago"
+                            >
+                              Comissão s/ valor pago
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -892,7 +919,7 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
         {/* Rodapé explicativo da regra de comissão solicitada */}
         <div className="p-4 bg-teal-50/50 border-t border-zinc-200 flex flex-col sm:flex-row items-center justify-between text-xs text-zinc-600 gap-2">
           <p className="text-[11px] text-teal-900 leading-relaxed">
-            <strong>Regra de Comissionamento:</strong> Em caso de mensalidade paga com desconto concedido, a comissão do professor é calculada com base no <strong>valor integral</strong> contratado de cada modalidade (R$), preservando a remuneração combinada com o profissional.
+            <strong>Regra de Comissionamento:</strong> Por padrão, a comissão do professor é calculada com base no <strong>valor integral da matrícula</strong> (mesmo com descontos concedidos). Quando necessário — como nos meses proporcionais (ex.: Dezembro) — é possível optar na baixa pelo cálculo sobre o <strong>valor efetivamente pago</strong>.
           </p>
           <span className="font-mono text-zinc-700 shrink-0">
             {filteredSummaries.length} aluno(s) · {filteredSummaries.reduce((acc, s) => acc + s.activeCount, 0)} matrícula(s)
@@ -912,12 +939,26 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
         const totalDiscountVal = roundCurrency(Math.max(0, originalFee - paidVal));
 
         const targetEvaluations = targetEval ? [targetEval] : summary.evaluations;
+        const distributedPaidByEnr =
+          commissionBasis === 'valor_pago'
+            ? distributePaidAmountAcrossEnrollments(
+                targetEvaluations.map((ev) => ({
+                  id: ev.enrollmentId,
+                  expectedFee: ev.discountedFee,
+                })),
+                Math.max(0, paidVal)
+              )
+            : {};
+
         const instructorCommissionLines = targetEvaluations.flatMap((ev) => {
-          const enrOrigFee = ev.originalFee;
+          const enrBaseFee =
+            commissionBasis === 'valor_pago'
+              ? (distributedPaidByEnr[ev.enrollmentId] ?? 0)
+              : ev.originalFee;
           return getEnrollmentInstructorShares(ev.enrollment).map((sh) => {
             const matchedInst = instructors.find((i) => i.id === sh.instructorId);
             const pct = matchedInst?.commissionPercentage ?? 30;
-            const baseFee = roundCurrency(enrOrigFee * sh.share);
+            const baseFee = roundCurrency(enrBaseFee * sh.share);
             const amount = roundCurrency((baseFee * pct) / 100);
             return {
               key: `${ev.enrollmentId}::${sh.instructorId || sh.instructorName}`,
@@ -931,6 +972,11 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
             };
           });
         });
+        const totalCommissionPreview = roundCurrency(
+          instructorCommissionLines.reduce((acc, l) => acc + l.amount, 0)
+        );
+        const effectiveCommissionBaseTotal =
+          commissionBasis === 'valor_pago' ? roundCurrency(Math.max(0, paidVal)) : originalFee;
 
         return (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
@@ -1144,8 +1190,98 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                   </div>
                 </div>
 
+                {/* Critério de Comissão do Professor */}
+                <div className="space-y-1.5">
+                  <label className="font-semibold text-zinc-700 block">
+                    Critério de Comissão do Professor *
+                  </label>
+                  <div
+                    className="space-y-2"
+                    role="radiogroup"
+                    aria-label="Critério de Comissão do Professor"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={commissionBasis === 'matricula'}
+                      onClick={() => setCommissionBasis('matricula')}
+                      className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-start gap-2.5 cursor-pointer ${
+                        commissionBasis === 'matricula'
+                          ? 'bg-teal-50 border-teal-500 ring-2 ring-teal-200'
+                          : 'bg-zinc-50 border-zinc-200 hover:bg-zinc-100'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                          commissionBasis === 'matricula'
+                            ? 'border-teal-600 bg-teal-600'
+                            : 'border-zinc-400 bg-white'
+                        }`}
+                      >
+                        {commissionBasis === 'matricula' && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        )}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-bold text-zinc-900">
+                            Com base no valor da matrícula
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-900 border border-teal-200 text-[10px] font-bold">
+                            Padrão · R$ {originalFee.toFixed(2)}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-zinc-600 mt-0.5 leading-snug">
+                          Considerar comissão para o Professor com base no valor integral da matrícula.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={commissionBasis === 'valor_pago'}
+                      onClick={() => setCommissionBasis('valor_pago')}
+                      className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-start gap-2.5 cursor-pointer ${
+                        commissionBasis === 'valor_pago'
+                          ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-200'
+                          : 'bg-zinc-50 border-zinc-200 hover:bg-zinc-100'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                          commissionBasis === 'valor_pago'
+                            ? 'border-amber-600 bg-amber-600'
+                            : 'border-zinc-400 bg-white'
+                        }`}
+                      >
+                        {commissionBasis === 'valor_pago' && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        )}
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-bold text-zinc-900">
+                            Com base no valor efetivamente pago
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200 text-[10px] font-bold font-mono">
+                            R$ {Math.max(0, paidVal).toFixed(2)}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-zinc-600 mt-0.5 leading-snug">
+                          Considerar comissão do professor com base no valor efetivamente pago (ideal para meses proporcionais, como Dezembro).
+                        </p>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
                 {/* Box de Confirmação da Regra de Negócio Solicitada */}
-                <div className="p-3 rounded-xl bg-teal-50/70 border border-teal-200 space-y-2">
+                <div className={`p-3 rounded-xl border space-y-2 ${
+                  commissionBasis === 'valor_pago'
+                    ? 'bg-amber-50/70 border-amber-200'
+                    : 'bg-teal-50/70 border-teal-200'
+                }`}>
                   <div className="flex justify-between items-center text-teal-950 font-semibold">
                     <span>Total a registrar em Recebidos:</span>
                     <span className="font-extrabold font-mono text-sm text-teal-900">
@@ -1164,9 +1300,22 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                       <span className="font-mono font-bold">- R$ {totalDiscountVal.toFixed(2)}</span>
                     </div>
                   )}
-                  <div className="pt-2 border-t border-teal-200/70 text-[11px] text-teal-900 leading-relaxed space-y-1">
+                  <div className={`pt-2 border-t text-[11px] leading-relaxed space-y-1 ${
+                    commissionBasis === 'valor_pago'
+                      ? 'border-amber-200/80 text-amber-950'
+                      : 'border-teal-200/70 text-teal-900'
+                  }`}>
                     <div>
-                      <strong>Regra da Comissão:</strong> Apurada sobre o <strong>valor integral de R$ {originalFee.toFixed(2)}</strong> (sem deduzir descontos):
+                      <strong>Regra da Comissão:</strong>{' '}
+                      {commissionBasis === 'valor_pago' ? (
+                        <>
+                          Apurada sobre o <strong>valor efetivamente pago de R$ {effectiveCommissionBaseTotal.toFixed(2)}</strong>:
+                        </>
+                      ) : (
+                        <>
+                          Apurada sobre o <strong>valor integral da matrícula de R$ {effectiveCommissionBaseTotal.toFixed(2)}</strong> (sem deduzir descontos):
+                        </>
+                      )}
                     </div>
                     {instructorCommissionLines.map((line) => (
                       <div key={line.key} className="flex justify-between text-[11px] font-medium gap-2">
@@ -1176,6 +1325,12 @@ export const ContasAReceberView: React.FC<ContasAReceberViewProps> = ({
                         <strong className="font-mono shrink-0">R$ {line.amount.toFixed(2)}</strong>
                       </div>
                     ))}
+                    {instructorCommissionLines.length > 1 && (
+                      <div className="flex justify-between text-[11px] font-bold pt-1 border-t border-black/10">
+                        <span>Total de Comissão nesta Baixa:</span>
+                        <span className="font-mono">R$ {totalCommissionPreview.toFixed(2)}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
 

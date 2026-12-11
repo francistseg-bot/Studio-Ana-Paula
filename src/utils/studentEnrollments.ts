@@ -1,4 +1,4 @@
-import { Enrollment, PaymentMethod, Student } from '../types/studio';
+import { CommissionCalculationBasis, Enrollment, PaymentMethod, Student } from '../types/studio';
 import {
   BillingEvaluation,
   EffectiveBillingStatus,
@@ -7,10 +7,10 @@ import {
   hasScheduledOrActivePause,
   isEnrollmentActiveInPeriod,
   isEnrollmentPausedOnDate,
+  resolveEnrollmentCommissionBaseForPeriod,
 } from './billingStatus';
 import { toLocalIsoDate } from './agendaProjection';
 import {
-  getEnrollmentCommissionBaseFee,
   getEnrollmentDiscountedFee,
   getEnrollmentOriginalFee,
   getEnrollmentPaidAmount,
@@ -76,6 +76,25 @@ export function withSyncedEnrollments(student: Student, rawEnrollments: Enrollme
       if (!cleaned.pauseReason?.trim()) delete cleaned.pauseReason;
       else cleaned.pauseReason = cleaned.pauseReason.trim();
     }
+    if (!cleaned.commissionBasis) {
+      delete cleaned.commissionBasis;
+    }
+    if (cleaned.monthlyPayments) {
+      const sanitizedPayments: typeof cleaned.monthlyPayments = {};
+      Object.entries(cleaned.monthlyPayments).forEach(([k, rec]) => {
+        if (!rec) return;
+        const cleanRec = { ...rec };
+        if (cleanRec.originalFee === undefined) delete cleanRec.originalFee;
+        if (cleanRec.discountedFee === undefined) delete cleanRec.discountedFee;
+        if (cleanRec.effectivePaidAmount === undefined) delete cleanRec.effectivePaidAmount;
+        if (cleanRec.discountAmount === undefined) delete cleanRec.discountAmount;
+        if (!cleanRec.paymentDate) delete cleanRec.paymentDate;
+        if (!cleanRec.paymentMethod) delete cleanRec.paymentMethod;
+        if (!cleanRec.commissionBasis) delete cleanRec.commissionBasis;
+        sanitizedPayments[k] = cleanRec;
+      });
+      cleaned.monthlyPayments = sanitizedPayments;
+    }
     if (!cleaned.isTrialClass) {
       delete cleaned.isTrialClass;
       delete cleaned.trialDate;
@@ -125,6 +144,7 @@ export interface EnrollmentPeriodEvaluation {
   discountedFee: number;
   recurringDiscountAmount: number;
   commissionBaseFee: number;
+  commissionBasis: CommissionCalculationBasis;
   effectivePaidAmount: number;
 }
 
@@ -176,7 +196,14 @@ export function getStudentPeriodFinancialSummary(
     const originalFee = getEnrollmentOriginalFee(enr);
     const discountedFee = getEnrollmentDiscountedFee(enr);
     const recurringDiscountAmount = getEnrollmentRecurringDiscountAmount(enr);
-    const commissionBaseFee = getEnrollmentCommissionBaseFee(enr);
+    const commissionBaseInfo = resolveEnrollmentCommissionBaseForPeriod(
+      enr,
+      month,
+      year,
+      student.createdAt,
+      referenceDate
+    );
+    const commissionBaseFee = commissionBaseInfo.baseFee;
     const effectivePaidAmount =
       billing.status === 'pago'
         ? billing.effectivePaidAmount ?? getEnrollmentPaidAmount(enr)
@@ -190,6 +217,7 @@ export function getStudentPeriodFinancialSummary(
       discountedFee,
       recurringDiscountAmount,
       commissionBaseFee,
+      commissionBasis: commissionBaseInfo.basis,
       effectivePaidAmount,
     };
   });
