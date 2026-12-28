@@ -170,6 +170,9 @@ export const AjusteHorariosModal: React.FC<AjusteHorariosModalProps> = ({
               <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
                 Dias de Funcionamento & Faixa de Atendimento
               </span>
+              <p className="text-[11px] text-zinc-500">
+                Tanto o horário inicial quanto o final ficam disponíveis para aulas (ex.: 07:00 às 20:00 libera horários de 07:00 até 20:00).
+              </p>
 
               <div className="space-y-2">
                 {studioHours.map((day) => (
@@ -339,7 +342,7 @@ export const AjusteHorariosModal: React.FC<AjusteHorariosModalProps> = ({
         {/* Footer Actions */}
         <div className="pt-3 border-t border-zinc-100 flex items-center justify-between mt-4">
           <span className="text-[11px] text-zinc-500">
-            As alterações passam a valer imediatamente na Agenda.
+            As alterações passam a valer imediatamente na Agenda e no Cadastro de Alunos.
           </span>
           <div className="flex gap-2">
             <button

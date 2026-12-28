@@ -34,12 +34,12 @@ export function generateHourlySlots(startTime: string, endTime: string): string[
   const startHour = parseInt(startTime.split(':')[0], 10);
   const endHour = parseInt(endTime.split(':')[0], 10);
 
-  if (isNaN(startHour) || isNaN(endHour) || endHour <= startHour) {
+  if (isNaN(startHour) || isNaN(endHour) || endHour < startHour) {
     return [];
   }
 
   const slots: string[] = [];
-  for (let h = startHour; h < endHour; h++) {
+  for (let h = startHour; h <= endHour; h++) {
     slots.push(`${String(h).padStart(2, '0')}:00`);
   }
   return slots;

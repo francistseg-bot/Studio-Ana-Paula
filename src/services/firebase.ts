@@ -1,24 +1,43 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { 
-  getFirestore, 
-  doc, 
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  doc,
   getDocFromServer,
-  collection, 
-  onSnapshot, 
-  setDoc, 
-  deleteDoc, 
-  getDocs 
+  collection,
+  onSnapshot,
+  setDoc,
+  deleteDoc,
+  writeBatch,
+  type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 // Inicializa a aplicação Firebase
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const databaseId = firebaseConfig.firestoreDatabaseId || '(default)';
 
-// Inicializa o Firestore com o Database ID provisionado
-export const db = getFirestore(
-  app, 
-  firebaseConfig.firestoreDatabaseId || '(default)'
-);
+// Inicializa o Firestore com cache persistente em IndexedDB (gravação local imediata no mobile e fila offline segura)
+function createFirestoreInstance(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
+      databaseId
+    );
+  } catch (err) {
+    console.warn('[Firebase] Fallback para cache padrão do Firestore:', err);
+    return getFirestore(app, databaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 
 // Validação de conexão conforme exigido pelas diretrizes do Firebase
 export async function testFirestoreConnection(): Promise<boolean> {
@@ -48,10 +67,7 @@ export function subscribeToCollection<T extends { id: string }>(
       if (snapshot.empty && initialDataIfEmpty && initialDataIfEmpty.length > 0) {
         // Popula os dados iniciais na nuvem se a coleção estiver vazia
         try {
-          for (const item of initialDataIfEmpty) {
-            const clean = sanitizeForFirestore(item);
-            await setDoc(doc(db, collectionName, item.id), clean);
-          }
+          await saveMultipleDocuments(collectionName, initialDataIfEmpty);
         } catch (e) {
           console.error(`[Firebase] Erro ao inicializar ${collectionName}:`, e);
         }
@@ -105,16 +121,25 @@ export async function saveDocument<T extends { id: string }>(
   }
 }
 
-// Salva múltiplos documentos no Firestore
+// Salva múltiplos documentos no Firestore de forma atômica em lotes (writeBatch)
+const FIRESTORE_BATCH_LIMIT = 450;
+
 export async function saveMultipleDocuments<T extends { id: string }>(
   collectionName: string,
   items: T[]
 ): Promise<void> {
+  if (!items || items.length === 0) return;
+
   try {
-    for (const item of items) {
-      const cleanItem = sanitizeForFirestore(item);
-      const docRef = doc(db, collectionName, item.id);
-      await setDoc(docRef, cleanItem);
+    for (let i = 0; i < items.length; i += FIRESTORE_BATCH_LIMIT) {
+      const chunk = items.slice(i, i + FIRESTORE_BATCH_LIMIT);
+      const batch = writeBatch(db);
+      for (const item of chunk) {
+        const cleanItem = sanitizeForFirestore(item);
+        const docRef = doc(db, collectionName, item.id);
+        batch.set(docRef, cleanItem);
+      }
+      await batch.commit();
     }
   } catch (err) {
     console.error(`[Firebase] Erro ao salvar lote em ${collectionName}:`, err);

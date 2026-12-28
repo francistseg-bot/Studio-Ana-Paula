@@ -82,8 +82,64 @@ export function getProjectedSessionFor(params: {
 }): AgendaClassSession {
   const { date, time, instructor, sessions, students, operatingConfig } = params;
 
-  const existing = sessions.find(
-    s => s.date === date && s.time === time && s.instructorId === instructor.id
+  const canonicalSessionId = `sess-${date}-${time.replace(':', '')}-${instructor.id}`;
+  const matchingSessions = sessions.filter(
+    s =>
+      s.date === date &&
+      s.time === time &&
+      instructorMatchesSlot(
+        { instructorId: s.instructorId || '', instructorName: s.instructorName || '' },
+        instructor
+      )
+  );
+
+  // Prioriza o ID canônico quando existir mais de um documento para a mesma data/horário/professor
+  const existing =
+    matchingSessions.find(s => s.id === canonicalSessionId) || matchingSessions[0];
+
+  const mergedExistingStudents: ClassStudentSlot[] = [];
+  if (matchingSessions.length > 0) {
+    const slotById = new Map<string, ClassStudentSlot>();
+    const rankStatus = (sl: ClassStudentSlot): number => {
+      if (sl.attendanceStatus === 'remarcado') return 4;
+      if (sl.attendanceStatus === 'presente') return 3;
+      if (sl.attendanceStatus === 'falta_com_aviso' || sl.attendanceStatus === 'falta_sem_aviso') return 2;
+      return 1;
+    };
+
+    matchingSessions.forEach(sess => {
+      (sess.students || []).forEach(sl => {
+        const prev = slotById.get(sl.id);
+        if (!prev) {
+          slotById.set(sl.id, sl);
+          return;
+        }
+        // Mantém o registro mais informativo caso o mesmo ID de slot apareça em documentos duplicados
+        if (rankStatus(sl) > rankStatus(prev) || (sl.attendanceObservation && !prev.attendanceObservation)) {
+          slotById.set(sl.id, sl);
+        }
+      });
+    });
+
+    // Evita duplicar o mesmo aluno/modalidade/tipo se existir em dois documentos concorrentes
+    const signatureIndex = new Map<string, number>();
+    slotById.forEach(sl => {
+      const sig = `${sl.studentId}::${sl.enrollmentId || sl.modalityId || ''}::${Boolean(sl.isReplacement)}`;
+      const prevIdx = signatureIndex.get(sig);
+      if (prevIdx === undefined) {
+        signatureIndex.set(sig, mergedExistingStudents.length);
+        mergedExistingStudents.push(sl);
+      } else {
+        const prev = mergedExistingStudents[prevIdx];
+        if (rankStatus(sl) > rankStatus(prev) || (sl.attendanceObservation && !prev.attendanceObservation)) {
+          mergedExistingStudents[prevIdx] = sl;
+        }
+      }
+    });
+  }
+
+  const mergedRemovedStudentIds = Array.from(
+    new Set(matchingSessions.flatMap(s => s.removedStudentIds || []))
   );
 
   const dayOfWeek = new Date(date + 'T12:00:00').getDay();
@@ -91,7 +147,7 @@ export function getProjectedSessionFor(params: {
 
   // Preserva presenças/faltas/reposições manuais, mas filtra slots automáticos pendentes anteriores à Data de Início
   const baseStudents: ClassStudentSlot[] = existing
-    ? existing.students.filter(sl => {
+    ? mergedExistingStudents.filter(sl => {
         const isAutoEnrollmentSlot =
           sl.id.startsWith(`slot-${sl.studentId}-`) &&
           sl.attendanceStatus === 'agendado' &&
@@ -127,7 +183,7 @@ export function getProjectedSessionFor(params: {
       })
     : [];
 
-  const removedSet = new Set(existing?.removedStudentIds || []);
+  const removedSet = new Set(mergedRemovedStudentIds);
   const presentEnrollmentKeys = new Set<string>();
   const presentModalityKeys = new Set<string>();
   const presentLegacyIds = new Set<string>();
@@ -236,14 +292,20 @@ export function getProjectedSessionFor(params: {
   });
 
   if (existing) {
-    return {
+    const out: AgendaClassSession = {
       ...existing,
       students: baseStudents,
     };
+    if (mergedRemovedStudentIds.length > 0) {
+      out.removedStudentIds = mergedRemovedStudentIds;
+    } else {
+      delete out.removedStudentIds;
+    }
+    return out;
   }
 
   return {
-    id: `sess-${date}-${time.replace(':', '')}-${instructor.id}`,
+    id: canonicalSessionId,
     date,
     time,
     instructorId: instructor.id,
@@ -273,7 +335,15 @@ export function getProjectedSessionsForDate(params: {
     const timesSet = new Set<string>();
 
     sessions
-      .filter(s => s.date === date && s.instructorId === inst.id && s.students.length > 0)
+      .filter(
+        s =>
+          s.date === date &&
+          instructorMatchesSlot(
+            { instructorId: s.instructorId || '', instructorName: s.instructorName || '' },
+            inst
+          ) &&
+          (s.students || []).length > 0
+      )
       .forEach(s => timesSet.add(s.time));
 
     students.forEach(st => {

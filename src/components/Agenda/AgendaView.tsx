@@ -73,7 +73,10 @@ interface AgendaViewProps {
   modalities: Modality[];
   operatingConfig: StudioOperatingConfig;
   currentUser?: UserAccount | null;
-  onUpdateSessions: (newSessions: AgendaClassSession[]) => void;
+  onUpdateSessions: (
+    newSessions: AgendaClassSession[],
+    changedSessions?: AgendaClassSession[]
+  ) => void;
   onUpdateOperatingConfig: (newConfig: StudioOperatingConfig) => void;
   onSelectStudentDetail: (student: Student) => void;
   onAddStudentEvolution?: (studentId: string, evolution: CreateEvolutionInput) => void;
@@ -122,6 +125,12 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     wantObservation: boolean;
     observationText: string;
     error: string;
+  } | null>(null);
+  const [agendaNotice, setAgendaNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    targetDate?: string;
+    targetInstructorId?: string;
   } | null>(null);
 
   const studentById = useMemo(
@@ -312,7 +321,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     return [...currentSessions, nextSession];
   };
 
-  // Presence and Absence flag handlers (materializes projected session if needed)
+  // Presence and Absence flag handlers (materializes projected session if needed & saves only changed session)
   const handleUpdateAttendance = (
     baseSession: AgendaClassSession,
     slotId: string,
@@ -320,14 +329,17 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     notes?: string,
     attendanceObservation?: string
   ) => {
+    const freshBase = getSessionFor(baseSession.date, baseSession.time, baseSession.instructorId);
+    const sessionSource = freshBase.students.some(s => s.id === slotId) ? freshBase : baseSession;
+
     const updatedSession: AgendaClassSession = {
-      ...baseSession,
-      students: baseSession.students.map(slot => {
+      ...sessionSource,
+      students: sessionSource.students.map(slot => {
         if (slot.id === slotId) {
           return {
             ...slot,
             attendanceStatus: newStatus,
-            notes: notes || slot.notes,
+            notes: notes !== undefined ? notes : slot.notes,
             ...(attendanceObservation !== undefined
               ? { attendanceObservation }
               : {}),
@@ -337,43 +349,65 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       })
     };
 
-    onUpdateSessions(upsertSession(sessions, updatedSession));
+    onUpdateSessions(upsertSession(sessions, updatedSession), [updatedSession]);
     setAbsenceMenuSlotId(null);
+    const statusLabel =
+      newStatus === 'presente'
+        ? 'Presença registrada'
+        : newStatus === 'falta_com_aviso'
+        ? 'Falta com aviso prévio registrada (reposição liberada)'
+        : newStatus === 'falta_sem_aviso'
+        ? 'Falta sem aviso prévio registrada'
+        : 'Status atualizado';
+    setAgendaNotice({
+      type: 'success',
+      message: `${statusLabel} (${formatIsoDateBr(updatedSession.date)} às ${updatedSession.time}).`,
+    });
   };
 
-  // Add student to session (preserves exact time, date and instructor of clicked slot)
+  // Add student to session (preserves exact time, date and instructor of clicked slot & saves only changed session)
   const handleAddStudentToSlot = (sessionId: string, newSlot: ClassStudentSlot) => {
     const baseSession =
       (addStudentSession && addStudentSession.id === sessionId ? addStudentSession : undefined) ||
       sessions.find(s => s.id === sessionId);
 
     if (baseSession) {
-      const nextRemoved = (baseSession.removedStudentIds || []).filter(id => id !== newSlot.studentId);
+      const freshTarget = getSessionFor(baseSession.date, baseSession.time, baseSession.instructorId);
+      const nextRemoved = (freshTarget.removedStudentIds || []).filter(id => id !== newSlot.studentId);
+      const alreadyExists = freshTarget.students.some(s => s.id === newSlot.id);
       const updatedSession: AgendaClassSession = {
-        ...baseSession,
-        students: [...baseSession.students, newSlot],
-        ...(nextRemoved.length > 0 ? { removedStudentIds: nextRemoved } : {}),
+        ...freshTarget,
+        students: alreadyExists ? freshTarget.students : [...freshTarget.students, newSlot],
       };
-      if (!nextRemoved.length && 'removedStudentIds' in updatedSession) {
+      if (nextRemoved.length > 0) {
+        updatedSession.removedStudentIds = nextRemoved;
+      } else {
         delete updatedSession.removedStudentIds;
       }
-      onUpdateSessions(upsertSession(sessions, updatedSession));
+      onUpdateSessions(upsertSession(sessions, updatedSession), [updatedSession]);
+      setAgendaNotice({
+        type: 'success',
+        message: `${newSlot.studentName} incluído(a) em ${formatIsoDateBr(updatedSession.date)} às ${updatedSession.time}.`,
+      });
       return;
     }
 
-    const inst = instructors[0];
-    if (!inst) return;
+    const fallbackDate = addStudentSession?.date || selectedDate;
+    const fallbackTime = addStudentSession?.time || '08:00';
+    const fallbackInstId = addStudentSession?.instructorId || instructors[0]?.id || '';
+    const fallbackInst = instructors.find(i => i.id === fallbackInstId) || instructors[0];
+    if (!fallbackInst) return;
     const newSession: AgendaClassSession = {
       id: sessionId,
-      date: selectedDate,
-      time: '08:00',
-      instructorId: inst.id,
-      instructorName: inst.name,
+      date: fallbackDate,
+      time: fallbackTime,
+      instructorId: fallbackInst.id,
+      instructorName: fallbackInst.name,
       modalityName: 'Pilates em Aparelhos',
       maxCapacity: operatingConfig.defaultCapacity || 4,
       students: [newSlot]
     };
-    onUpdateSessions([...sessions, newSession]);
+    onUpdateSessions(upsertSession(sessions, newSession), [newSession]);
   };
 
   // Remove student from slot (tracks removedStudentIds so recurring projection stays removed for this date)
@@ -385,7 +419,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       students: baseSession.students.filter(sl => sl.id !== slot.id),
       removedStudentIds: nextRemoved,
     };
-    onUpdateSessions(upsertSession(sessions, updatedSession));
+    onUpdateSessions(upsertSession(sessions, updatedSession), [updatedSession]);
   };
 
   // Confirm Rescheduling (Remarcação de aula com aviso prévio)
@@ -397,20 +431,48 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     targetInstructorId: string,
     additionalCommission: number
   ) => {
-    const sourceSess =
+    const sourceSessBase =
       (rescheduleData?.session.id === sourceSessionId ? rescheduleData.session : undefined) ||
       sessions.find(s => s.id === sourceSessionId);
-    const studentToMove = sourceSess?.students.find(sl => sl.id === slotId);
+    const studentToMove = sourceSessBase?.students.find(sl => sl.id === slotId);
 
-    if (!sourceSess || !studentToMove) return;
+    if (!sourceSessBase || !studentToMove) {
+      setAgendaNotice({
+        type: 'error',
+        message: 'Não foi possível localizar a aula original para remarcar. Recarregue a agenda e tente novamente.',
+      });
+      return;
+    }
 
-    const targetInst = instructors.find(i => i.id === targetInstructorId) || instructors[0];
-    const originalInst = instructors.find(i => i.id === sourceSess.instructorId) || instructors[0];
+    const targetInst = instructors.find(i => i.id === targetInstructorId);
+    if (!targetInst) {
+      setAgendaNotice({
+        type: 'error',
+        message: 'Professor de destino não encontrado. Verifique o cadastro do professor.',
+      });
+      return;
+    }
 
-    // Create the replacement slot for the target session
+    const originalInst = instructors.find(i => i.id === sourceSessBase.instructorId);
+
+    // Reprojeta a origem mais recente antes de marcar como remarcado
+    const freshSource = originalInst
+      ? getProjectedSessionFor({
+          date: sourceSessBase.date,
+          time: sourceSessBase.time,
+          instructor: originalInst,
+          sessions,
+          students,
+          operatingConfig,
+        })
+      : sourceSessBase;
+    const sourceSess = freshSource.students.some(sl => sl.id === slotId) ? freshSource : sourceSessBase;
+
+    // Create the replacement slot for the target session (ID único contra clique duplo)
     const isDifferentTeacher = targetInstructorId !== sourceSess.instructorId;
+    const uniqueSuffix = Math.random().toString(36).slice(2, 6);
     const replacementSlot: ClassStudentSlot = {
-      id: `slot-rep-${Date.now()}`,
+      id: `slot-rep-${Date.now()}-${uniqueSuffix}`,
       studentId: studentToMove.studentId,
       studentName: studentToMove.studentName,
       studentPhone: studentToMove.studentPhone,
@@ -423,7 +485,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       originalInstructorId: sourceSess.instructorId,
       originalInstructorName: originalInst?.name || sourceSess.instructorName,
       additionalCommissionPaid: additionalCommission,
-      notes: `Reposição de aula perdida em ${sourceSess.date} às ${sourceSess.time}. ${isDifferentTeacher ? `Substituto: + R$ ${additionalCommission.toFixed(2)} / Desc. origem: - R$ ${additionalCommission.toFixed(2)}` : ''}`
+      notes: `Reposição de aula perdida em ${formatIsoDateBr(sourceSess.date)} às ${sourceSess.time}.${isDifferentTeacher ? ` Substituto: + R$ ${additionalCommission.toFixed(2)} / Desc. origem: - R$ ${additionalCommission.toFixed(2)}` : ''}`
     };
 
     const updatedSourceSession: AgendaClassSession = {
@@ -436,7 +498,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
               rescheduledToDate: targetDate,
               rescheduledToTime: targetTime,
               rescheduledToInstructorId: targetInstructorId,
-              rescheduledToInstructorName: targetInst?.name || ''
+              rescheduledToInstructorName: targetInst.name,
             }
           : sl
       )
@@ -444,16 +506,43 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
 
     let nextSessions = upsertSession(sessions, updatedSourceSession);
 
-    const projectedTarget = getSessionFor(targetDate, targetTime, targetInstructorId);
+    // Projeta o destino usando nextSessions (evita perder o status 'remarcado' se for mesmo horário/data/professor)
+    const projectedTarget = getProjectedSessionFor({
+      date: targetDate,
+      time: targetTime,
+      instructor: targetInst,
+      sessions: nextSessions,
+      students,
+      operatingConfig,
+    });
+
+    const nextTargetRemoved = (projectedTarget.removedStudentIds || []).filter(
+      id => id !== studentToMove.studentId
+    );
     const updatedTargetSession: AgendaClassSession = {
       ...projectedTarget,
-      students: [...projectedTarget.students, replacementSlot]
+      students: [...projectedTarget.students, replacementSlot],
     };
+    if (nextTargetRemoved.length > 0) {
+      updatedTargetSession.removedStudentIds = nextTargetRemoved;
+    } else {
+      delete updatedTargetSession.removedStudentIds;
+    }
 
     nextSessions = upsertSession(nextSessions, updatedTargetSession);
 
-    onUpdateSessions(nextSessions);
-    alert(`Aula remarcada com sucesso para ${targetDate} às ${targetTime} com ${targetInst?.name || ''}!`);
+    const changedOnly =
+      updatedSourceSession.id === updatedTargetSession.id
+        ? [updatedTargetSession]
+        : [updatedSourceSession, updatedTargetSession];
+
+    onUpdateSessions(nextSessions, changedOnly);
+    setAgendaNotice({
+      type: 'success',
+      message: `Aula de reposição remarcada para ${formatIsoDateBr(targetDate)} às ${targetTime} com ${targetInst.name}.`,
+      targetDate,
+      targetInstructorId,
+    });
   };
 
   // Instructors already resolved above for weeklyTimeSlots
@@ -488,6 +577,55 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Feedback inline (substitui alert() bloqueante no mobile) */}
+      {agendaNotice && (
+        <div
+          className={`rounded-2xl border px-4 py-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-2xs ${
+            agendaNotice.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+          }`}
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            {agendaNotice.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            )}
+            <span>{agendaNotice.message}</span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {agendaNotice.targetDate &&
+              (allowMultipleAgendas ||
+                !agendaNotice.targetInstructorId ||
+                agendaNotice.targetInstructorId === ownInstructor?.id) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (agendaNotice.targetDate) setSelectedDate(agendaNotice.targetDate);
+                    if (allowMultipleAgendas && agendaNotice.targetInstructorId) {
+                      setInstructorFilter(agendaNotice.targetInstructorId);
+                    }
+                    setViewMode('dia');
+                    setAgendaNotice(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-[11px] transition-colors"
+                >
+                  Ver na agenda →
+                </button>
+              )}
+            <button
+              type="button"
+              onClick={() => setAgendaNotice(null)}
+              aria-label="Fechar aviso"
+              className="p-1 rounded-lg hover:bg-black/5 text-current"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Control Bar: View Types (Dia, Semana, Mês), Instructor Selector & Date Navigator */}
       <div className="bg-white rounded-2xl border border-zinc-200 p-4 shadow-2xs flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 text-xs">
@@ -698,10 +836,10 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           
           {displayedInstructors.map((instructor) => {
             return (
-              <div key={instructor.id} className="bg-white rounded-2xl border border-zinc-200 shadow-2xs overflow-hidden">
+              <div key={instructor.id} className="bg-white rounded-2xl border border-zinc-200 shadow-2xs">
                 
                 {/* Professor Header Banner */}
-                <div className="bg-zinc-950 text-white p-3.5 sm:px-5 flex items-center justify-between">
+                <div className="bg-zinc-950 text-white p-3.5 sm:px-5 flex items-center justify-between rounded-t-2xl">
                   <div className="flex items-center gap-3">
                     <div className="w-8 h-8 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/40 flex items-center justify-center font-bold text-xs">
                       {instructor.name.split(' ').map(n => n[0]).slice(0, 2).join('')}
@@ -926,14 +1064,14 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                               error: '',
                                             })
                                           }
-                                          className={`flex-1 py-1 px-1.5 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-all ${
+                                          className={`flex-1 min-h-[38px] sm:min-h-[32px] py-1.5 sm:py-1 px-2 sm:px-1.5 rounded-lg text-[11px] sm:text-[10px] font-bold flex items-center justify-center gap-1 transition-all ${
                                             isPresente
                                               ? 'bg-emerald-600 text-white shadow-2xs'
                                               : 'bg-zinc-100 text-zinc-700 hover:bg-emerald-100 hover:text-emerald-900'
                                           }`}
                                           title="Marcar Presença e registrar observação opcional no prontuário"
                                         >
-                                          <CheckCircle2 className="w-3 h-3" />
+                                          <CheckCircle2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                                           <span>Presente</span>
                                         </button>
 
@@ -942,50 +1080,57 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                           <button
                                             type="button"
                                             onClick={() => setAbsenceMenuSlotId(absenceMenuSlotId === slot.id ? null : slot.id)}
-                                            className={`w-full py-1 px-1.5 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition-all ${
+                                            className={`w-full min-h-[38px] sm:min-h-[32px] py-1.5 sm:py-1 px-2 sm:px-1.5 rounded-lg text-[11px] sm:text-[10px] font-bold flex items-center justify-center gap-1 transition-all ${
                                               isFaltaComAviso || isFaltaSemAviso
                                                 ? 'bg-rose-600 text-white shadow-2xs'
                                                 : 'bg-zinc-100 text-zinc-700 hover:bg-rose-100 hover:text-rose-900'
                                             }`}
                                             title="Registrar Falta / Ausência"
                                           >
-                                            <XCircle className="w-3 h-3" />
+                                            <XCircle className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                                             <span>Falta</span>
                                           </button>
 
-                                          {/* Dropdown Com vs Sem Aviso */}
+                                          {/* Dropdown Com vs Sem Aviso (sem corte no mobile + fechamento ao tocar fora) */}
                                           {absenceMenuSlotId === slot.id && (
-                                            <div className="absolute right-0 top-full mt-1 z-30 bg-white border border-zinc-200 rounded-xl shadow-xl p-1.5 w-48 text-[11px] animate-in fade-in zoom-in-95">
-                                              <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider px-2 py-1 block">
-                                                Motivo da Ausência:
-                                              </span>
-                                              
-                                              {/* COM AVISO PRÉVIO */}
-                                              <button
-                                                type="button"
-                                                onClick={() => handleUpdateAttendance(session, slot.id, 'falta_com_aviso', 'Aviso prévio confirmado.')}
-                                                className="w-full text-left p-1.5 rounded-lg hover:bg-amber-50 text-amber-900 font-semibold flex items-center gap-1.5"
-                                              >
-                                                <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                                                <div>
-                                                  <span>Com Aviso Prévio</span>
-                                                  <span className="block text-[9px] text-amber-700 font-normal">Gera direito à reposição</span>
-                                                </div>
-                                              </button>
+                                            <>
+                                              <div
+                                                className="fixed inset-0 z-20"
+                                                onClick={() => setAbsenceMenuSlotId(null)}
+                                                aria-hidden="true"
+                                              />
+                                              <div className="absolute right-0 top-full mt-1 z-30 bg-white border border-zinc-200 rounded-xl shadow-xl p-1.5 w-52 text-[11px] animate-in fade-in zoom-in-95">
+                                                <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider px-2 py-1 block">
+                                                  Motivo da Ausência:
+                                                </span>
+                                                
+                                                {/* COM AVISO PRÉVIO */}
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleUpdateAttendance(session, slot.id, 'falta_com_aviso', 'Aviso prévio confirmado.')}
+                                                  className="w-full min-h-[40px] text-left p-2 rounded-lg hover:bg-amber-50 text-amber-900 font-semibold flex items-center gap-1.5"
+                                                >
+                                                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                                                  <div>
+                                                    <span>Com Aviso Prévio</span>
+                                                    <span className="block text-[9px] text-amber-700 font-normal">Gera direito à reposição</span>
+                                                  </div>
+                                                </button>
 
-                                              {/* SEM AVISO PRÉVIO */}
-                                              <button
-                                                type="button"
-                                                onClick={() => handleUpdateAttendance(session, slot.id, 'falta_sem_aviso', 'Não compareceu sem justificativa.')}
-                                                className="w-full text-left p-1.5 rounded-lg hover:bg-rose-50 text-rose-900 font-semibold flex items-center gap-1.5 mt-1"
-                                              >
-                                                <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                                                <div>
-                                                  <span>Sem Aviso Prévio</span>
-                                                  <span className="block text-[9px] text-rose-700 font-normal">Perde a aula conforme contrato</span>
-                                                </div>
-                                              </button>
-                                            </div>
+                                                {/* SEM AVISO PRÉVIO */}
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleUpdateAttendance(session, slot.id, 'falta_sem_aviso', 'Não compareceu sem justificativa.')}
+                                                  className="w-full min-h-[40px] text-left p-2 rounded-lg hover:bg-rose-50 text-rose-900 font-semibold flex items-center gap-1.5 mt-1"
+                                                >
+                                                  <XCircle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                                                  <div>
+                                                    <span>Sem Aviso Prévio</span>
+                                                    <span className="block text-[9px] text-rose-700 font-normal">Perde a aula conforme contrato</span>
+                                                  </div>
+                                                </button>
+                                              </div>
+                                            </>
                                           )}
                                         </div>
 
@@ -996,10 +1141,10 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                         <button
                                           type="button"
                                           onClick={() => setRescheduleData({ slot, session })}
-                                          className="w-full py-1.5 px-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-[10px] flex items-center justify-center gap-1.5 shadow-2xs transition-colors"
+                                          className="w-full min-h-[38px] sm:min-h-[32px] py-1.5 px-2 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-[11px] sm:text-[10px] flex items-center justify-center gap-1.5 shadow-2xs transition-colors"
                                           title="Abrir agenda para remarcar horário"
                                         >
-                                          <CalendarIcon className="w-3 h-3" />
+                                          <CalendarIcon className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                                           <span>Remarcar Horário (Reposição)</span>
                                         </button>
                                       )}
@@ -1007,7 +1152,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                       {/* Informação se já foi remarcado */}
                                       {isRemarcado && slot.rescheduledToDate && (
                                         <div className="p-1.5 rounded bg-purple-100 text-purple-950 text-[10px] font-medium leading-tight">
-                                          Remarcado para: <strong>{slot.rescheduledToDate} às {slot.rescheduledToTime}</strong> ({slot.rescheduledToInstructorName})
+                                          Remarcado para: <strong>{formatIsoDateBr(slot.rescheduledToDate)} às {slot.rescheduledToTime}</strong> ({slot.rescheduledToInstructorName})
                                         </div>
                                       )}
 
@@ -1188,15 +1333,17 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
             <span>Dom</span>
           </div>
 
-          {/* Month Day Grid (35-day grid) */}
+          {/* Month Day Grid (dynamic 35 or 42-day grid so no month end is clipped) */}
           <div className="grid grid-cols-7 gap-2 text-xs">
-            {Array.from({ length: 35 }).map((_, index) => {
+            {(() => {
               const currentMonthDate = new Date(selectedDate + 'T12:00:00');
               const firstDayOfMonth = new Date(currentMonthDate.getFullYear(), currentMonthDate.getMonth(), 1);
+              const daysInMonth = new Date(currentMonthDate.getFullYear(), currentMonthDate.getMonth() + 1, 0).getDate();
               const startDayOffset = firstDayOfMonth.getDay() === 0 ? 6 : firstDayOfMonth.getDay() - 1; // 0=Mon
-              
-              const dayDate = new Date(firstDayOfMonth);
-              dayDate.setDate(1 - startDayOffset + index);
+              const cellCount = startDayOffset + daysInMonth > 35 ? 42 : 35;
+              return Array.from({ length: cellCount }).map((_, index) => {
+                const dayDate = new Date(firstDayOfMonth);
+                dayDate.setDate(1 - startDayOffset + index);
 
               const iso = toLocalIsoDate(dayDate);
               const isCurrentMonth = dayDate.getMonth() === currentMonthDate.getMonth();
@@ -1304,7 +1451,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                   </span>
                 </div>
               );
-            })}
+              });
+            })()}
           </div>
 
         </div>
@@ -1332,7 +1480,9 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           sourceSession={rescheduleData.session}
           sessions={scopedSessions}
           students={scopedStudents}
-          instructors={permittedInstructors}
+          instructors={activeInstructors}
+          canSeeAllCounts={allowMultipleAgendas}
+          permittedInstructorId={ownInstructor?.id}
           modalities={modalities}
           operatingConfig={operatingConfig}
           onConfirmReschedule={handleConfirmReschedule}

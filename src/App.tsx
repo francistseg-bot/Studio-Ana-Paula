@@ -64,7 +64,7 @@ import {
   isEnrollmentActiveInPeriod,
   isEnrollmentPausedOnDate,
 } from './utils/billingStatus';
-import { getEnrollmentSlots } from './utils/enrollmentSchedule';
+import { getEnrollmentSlots, instructorMatchesSlot } from './utils/enrollmentSchedule';
 import { getEnrollmentDiscountedFee, getEnrollmentOriginalFee } from './utils/enrollmentPricing';
 import { getPeriodKey } from './utils/financialPeriod';
 import {
@@ -195,24 +195,53 @@ export default function App() {
   // Contract emission modal from StudentDetailView
   const [contractStudent, setContractStudent] = useState<Student | null>(null);
 
+  // Alerta inline não bloqueante caso alguma gravação na nuvem falhe (especialmente em conexões móveis instáveis)
+  const [syncError, setSyncError] = useState<string | null>(null);
+
   // Helpers Firestore escopados pela Unidade ativa
   const saveUnitDoc = <T extends { id: string }>(
     base: UnitScopedCollectionBase,
     item: T,
     targetUnit: StudioUnitId = activeUnit
-  ) => saveDocument(getUnitCollectionName(targetUnit, base), item);
+  ) =>
+    saveDocument(getUnitCollectionName(targetUnit, base), item)
+      .then(() => {
+        setSyncError((prev) => (prev ? null : prev));
+      })
+      .catch((err) => {
+        console.error(`[Sync] Falha ao salvar ${base}/${item.id}:`, err);
+        setSyncError('Não foi possível salvar a última alteração na nuvem. Verifique sua conexão e tente novamente.');
+      });
 
   const saveUnitDocs = <T extends { id: string }>(
     base: UnitScopedCollectionBase,
     items: T[],
     targetUnit: StudioUnitId = activeUnit
-  ) => saveMultipleDocuments(getUnitCollectionName(targetUnit, base), items);
+  ) => {
+    if (!items || items.length === 0) return Promise.resolve();
+    return saveMultipleDocuments(getUnitCollectionName(targetUnit, base), items)
+      .then(() => {
+        setSyncError((prev) => (prev ? null : prev));
+      })
+      .catch((err) => {
+        console.error(`[Sync] Falha ao salvar lote em ${base}:`, err);
+        setSyncError('Não foi possível sincronizar as alterações da agenda na nuvem. Verifique sua conexão e tente novamente.');
+      });
+  };
 
   const deleteUnitDoc = (
     base: UnitScopedCollectionBase,
     id: string,
     targetUnit: StudioUnitId = activeUnit
-  ) => deleteDocument(getUnitCollectionName(targetUnit, base), id);
+  ) =>
+    deleteDocument(getUnitCollectionName(targetUnit, base), id)
+      .then(() => {
+        setSyncError((prev) => (prev ? null : prev));
+      })
+      .catch((err) => {
+        console.error(`[Sync] Falha ao remover ${base}/${id}:`, err);
+        setSyncError('Não foi possível remover o registro na nuvem. Verifique sua conexão e tente novamente.');
+      });
 
   // Conexão Firestore e Usuários Globais (compartilhados entre todas as unidades)
   useEffect(() => {
@@ -1282,28 +1311,15 @@ export default function App() {
       return withSyncedEnrollments(s, nextEnrollments);
     };
 
-    let studentToSave: Student | null = null;
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === studentId && getStudentEnrollments(s).length > 0) {
-          const updated = applyStudentPaymentUpdate(s);
-          studentToSave = updated;
-          return updated;
-        }
-        return s;
-      })
-    );
+    const existingStudent = students.find((s) => s.id === studentId);
+    if (existingStudent && getStudentEnrollments(existingStudent).length > 0) {
+      const updated = applyStudentPaymentUpdate(existingStudent);
+      setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+      saveUnitDoc('students', updated);
 
-    if (studentToSave) {
-      saveUnitDoc('students', studentToSave);
-    }
-
-    if (
-      selectedStudent &&
-      selectedStudent.id === studentId &&
-      getStudentEnrollments(selectedStudent).length > 0
-    ) {
-      setSelectedStudent(applyStudentPaymentUpdate(selectedStudent));
+      if (selectedStudent && selectedStudent.id === studentId) {
+        setSelectedStudent(updated);
+      }
     }
   };
 
@@ -1339,14 +1355,31 @@ export default function App() {
     setStudents((prev) => prev.filter(s => s.id !== studentId));
     deleteUnitDoc('students', studentId);
 
-    setAgendaSessions((prev) => {
-      const updated = prev.map(s => ({
-        ...s,
-        students: s.students.filter(slot => slot.studentId !== studentId)
-      })).filter(s => s.students.length > 0);
-      saveUnitDocs('agendaSessions', updated);
-      return updated;
+    const changedSessions: AgendaClassSession[] = [];
+    const removedSessionIds: string[] = [];
+    const keptSessions: AgendaClassSession[] = [];
+
+    agendaSessions.forEach((s) => {
+      const nextSlots = s.students.filter((slot) => slot.studentId !== studentId);
+      const removedAny = nextSlots.length !== s.students.length;
+      if (!removedAny) {
+        keptSessions.push(s);
+        return;
+      }
+      if (nextSlots.length === 0) {
+        removedSessionIds.push(s.id);
+        return;
+      }
+      const nextSession = { ...s, students: nextSlots };
+      changedSessions.push(nextSession);
+      keptSessions.push(nextSession);
     });
+
+    setAgendaSessions(keptSessions);
+    if (changedSessions.length > 0) {
+      saveUnitDocs('agendaSessions', changedSessions);
+    }
+    removedSessionIds.forEach((id) => deleteUnitDoc('agendaSessions', id));
 
     if (selectedStudent && selectedStudent.id === studentId) {
       setSelectedStudent(null);
@@ -1354,19 +1387,11 @@ export default function App() {
   };
 
   const handleSaveStudentSignature = (studentId: string, signature: string) => {
-    let studentToSave: Student | null = null;
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === studentId) {
-          const updated = { ...s, signature };
-          studentToSave = updated;
-          return updated;
-        }
-        return s;
-      })
-    );
-    if (studentToSave) {
-      saveUnitDoc('students', studentToSave);
+    const existing = students.find((s) => s.id === studentId);
+    if (existing) {
+      const updated = { ...existing, signature };
+      setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+      saveUnitDoc('students', updated);
     }
     if (selectedStudent && selectedStudent.id === studentId) {
       setSelectedStudent({ ...selectedStudent, signature });
@@ -1377,42 +1402,24 @@ export default function App() {
   };
 
   const handleAddStudentEvolution = (studentId: string, evolutionInput: CreateEvolutionInput) => {
-    let updatedToSave: Student | null = null;
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === studentId) {
-          const updated = appendStudentEvolution(s, evolutionInput);
-          updatedToSave = updated;
-          return updated;
-        }
-        return s;
-      })
-    );
-    if (updatedToSave) {
-      saveUnitDoc('students', updatedToSave);
-      if (selectedStudent && selectedStudent.id === studentId) {
-        setSelectedStudent(updatedToSave);
-      }
+    const existing = students.find((s) => s.id === studentId);
+    if (!existing) return;
+    const updated = appendStudentEvolution(existing, evolutionInput);
+    setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+    saveUnitDoc('students', updated);
+    if (selectedStudent && selectedStudent.id === studentId) {
+      setSelectedStudent(updated);
     }
   };
 
   const handleDeleteStudentEvolution = (studentId: string, evolutionId: string) => {
-    let updatedToSave: Student | null = null;
-    setStudents((prev) =>
-      prev.map((s) => {
-        if (s.id === studentId) {
-          const updated = removeStudentEvolution(s, evolutionId);
-          updatedToSave = updated;
-          return updated;
-        }
-        return s;
-      })
-    );
-    if (updatedToSave) {
-      saveUnitDoc('students', updatedToSave);
-      if (selectedStudent && selectedStudent.id === studentId) {
-        setSelectedStudent(updatedToSave);
-      }
+    const existing = students.find((s) => s.id === studentId);
+    if (!existing) return;
+    const updated = removeStudentEvolution(existing, evolutionId);
+    setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+    saveUnitDoc('students', updated);
+    if (selectedStudent && selectedStudent.id === studentId) {
+      setSelectedStudent(updated);
     }
   };
 
@@ -1468,16 +1475,11 @@ export default function App() {
   };
 
   const handleToggleModalityStatus = (modId: string) => {
-    setModalities((prev) =>
-      prev.map((m) => {
-        if (m.id === modId) {
-          const updated = { ...m, active: !m.active };
-          saveUnitDoc('modalities', updated);
-          return updated;
-        }
-        return m;
-      })
-    );
+    const existing = modalities.find((m) => m.id === modId);
+    if (!existing) return;
+    const updated = { ...existing, active: !existing.active };
+    setModalities((prev) => prev.map((m) => (m.id === modId ? updated : m)));
+    saveUnitDoc('modalities', updated);
   };
 
   // Instructor handlers
@@ -1499,16 +1501,14 @@ export default function App() {
   };
 
   const handleToggleInstructorStatus = (instId: string) => {
-    setInstructors((prev) =>
-      prev.map((i) => {
-        if (i.id === instId) {
-          const updated: Instructor = { ...i, status: (i.status === 'Ativo' ? 'Inativo' : 'Ativo') as 'Ativo' | 'Inativo' };
-          saveUnitDoc('instructors', updated);
-          return updated;
-        }
-        return i;
-      })
-    );
+    const existing = instructors.find((i) => i.id === instId);
+    if (!existing) return;
+    const updated: Instructor = {
+      ...existing,
+      status: (existing.status === 'Ativo' ? 'Inativo' : 'Ativo') as 'Ativo' | 'Inativo',
+    };
+    setInstructors((prev) => prev.map((i) => (i.id === instId ? updated : i)));
+    saveUnitDoc('instructors', updated);
   };
 
   // User handlers (globais entre unidades, com allowedUnits configurado no cadastro)
@@ -1571,7 +1571,14 @@ export default function App() {
     : [];
   const scopedAgendaSessions = allowMultipleAgendas
     ? agendaSessions
-    : agendaSessions.filter((s) => ownInstructor && s.instructorId === ownInstructor.id);
+    : agendaSessions.filter(
+        (s) =>
+          ownInstructor &&
+          instructorMatchesSlot(
+            { instructorId: s.instructorId || '', instructorName: s.instructorName || '' },
+            ownInstructor
+          )
+      );
 
   const activeStudentsCount = scopedStudents.filter((s) => s.status === 'ativo').length;
   const inactiveStudentsCount = scopedStudents.filter((s) => s.status === 'inativo').length;
@@ -1687,6 +1694,18 @@ export default function App() {
             currentTab === 'cadastros-alunos' ? 'sm:p-6 max-w-[1560px]' : 'sm:p-8 max-w-7xl'
           } w-full mx-auto flex-1`}
         >
+          {syncError && (
+            <div className="mb-4 px-4 py-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-800 text-xs flex items-center justify-between gap-3">
+              <span className="font-medium leading-relaxed">{syncError}</span>
+              <button
+                type="button"
+                onClick={() => setSyncError(null)}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-rose-700 hover:bg-rose-100 transition-colors shrink-0 cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          )}
           {!canAccessTab(currentUser, currentTab) ? (
             <div className="bg-white rounded-2xl border border-zinc-200 p-8 text-center max-w-md mx-auto mt-10 shadow-2xs space-y-3">
               <h2 className="text-base font-bold text-zinc-900">
@@ -1819,9 +1838,17 @@ export default function App() {
               modalities={modalities}
               operatingConfig={operatingConfig}
               currentUser={currentUser}
-              onUpdateSessions={(updated) => {
+              onUpdateSessions={(updated, changedSessions) => {
+                const docsToSave = changedSessions
+                  ? changedSessions
+                  : (() => {
+                      const prevById = new Map(agendaSessions.map((s) => [s.id, s]));
+                      return updated.filter((s) => prevById.get(s.id) !== s);
+                    })();
                 setAgendaSessions(updated);
-                saveUnitDocs('agendaSessions', updated);
+                if (docsToSave.length > 0) {
+                  saveUnitDocs('agendaSessions', docsToSave);
+                }
               }}
               onUpdateOperatingConfig={(cfg) => {
                 setOperatingConfig(cfg);
@@ -1892,73 +1919,65 @@ export default function App() {
               }
               onUpdateFee={(studentId, newFee, dueDay, discountConfig, targetEnrollmentId) => {
                 const todayIso = toLocalIsoDate(new Date());
-                setStudents(prev => prev.map(s => {
-                  const enrollments = getStudentEnrollments(s);
-                  if (s.id === studentId && enrollments.length > 0) {
-                    const nextEnrollments = enrollments.map((enr, index) => {
-                      const matches = targetEnrollmentId ? enr.id === targetEnrollmentId : index === 0;
-                      if (!matches) return enr;
+                const existing = students.find((s) => s.id === studentId);
+                const enrollments = existing ? getStudentEnrollments(existing) : [];
+                if (existing && enrollments.length > 0) {
+                  const nextEnrollments = enrollments.map((enr, index) => {
+                    const matches = targetEnrollmentId ? enr.id === targetEnrollmentId : index === 0;
+                    if (!matches) return enr;
 
-                      const billing = getEffectiveBillingStatus(enr, s.createdAt);
-                      const newDueDateIso = getCycleDueDateIso(dueDay, enr.startDate || s.createdAt);
-                      const updatedPaymentStatus: 'em_dia' | 'pendente' | 'atrasado' =
-                        billing.status === 'pago'
-                          ? 'em_dia'
-                          : todayIso > newDueDateIso
-                          ? 'atrasado'
-                          : 'pendente';
+                    const billing = getEffectiveBillingStatus(enr, existing.createdAt);
+                    const newDueDateIso = getCycleDueDateIso(dueDay, enr.startDate || existing.createdAt);
+                    const updatedPaymentStatus: 'em_dia' | 'pendente' | 'atrasado' =
+                      billing.status === 'pago'
+                        ? 'em_dia'
+                        : todayIso > newDueDateIso
+                        ? 'atrasado'
+                        : 'pendente';
 
-                      const nextHasDiscount = discountConfig
-                        ? discountConfig.hasRecurringDiscount && discountConfig.recurringDiscountPercent > 0
-                        : enr.hasRecurringDiscount;
-                      const nextDiscountPct = discountConfig
-                        ? (nextHasDiscount ? discountConfig.recurringDiscountPercent : 0)
-                        : enr.recurringDiscountPercent;
-                      const nextDiscountReason = discountConfig
-                        ? (nextHasDiscount && discountConfig.recurringDiscountReason?.trim()
-                            ? discountConfig.recurringDiscountReason.trim()
-                            : undefined)
-                        : enr.recurringDiscountReason;
+                    const nextHasDiscount = discountConfig
+                      ? discountConfig.hasRecurringDiscount && discountConfig.recurringDiscountPercent > 0
+                      : enr.hasRecurringDiscount;
+                    const nextDiscountPct = discountConfig
+                      ? (nextHasDiscount ? discountConfig.recurringDiscountPercent : 0)
+                      : enr.recurringDiscountPercent;
+                    const nextDiscountReason = discountConfig
+                      ? (nextHasDiscount && discountConfig.recurringDiscountReason?.trim()
+                          ? discountConfig.recurringDiscountReason.trim()
+                          : undefined)
+                      : enr.recurringDiscountReason;
 
-                      return {
-                        ...enr,
-                        monthlyFee: newFee,
-                        dueDay,
-                        paymentStatus: updatedPaymentStatus,
-                        hasRecurringDiscount: nextHasDiscount,
-                        recurringDiscountPercent: nextDiscountPct,
-                        recurringDiscountReason: nextDiscountReason,
-                      };
-                    });
+                    return {
+                      ...enr,
+                      monthlyFee: newFee,
+                      dueDay,
+                      paymentStatus: updatedPaymentStatus,
+                      hasRecurringDiscount: nextHasDiscount,
+                      recurringDiscountPercent: nextDiscountPct,
+                      recurringDiscountReason: nextDiscountReason,
+                    };
+                  });
 
-                    const updated = withSyncedEnrollments(s, nextEnrollments);
-                    saveUnitDoc('students', updated);
-                    return updated;
-                  }
-                  return s;
-                }));
+                  const updated = withSyncedEnrollments(existing, nextEnrollments);
+                  setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+                  saveUnitDoc('students', updated);
+                }
               }}
               onDeleteEnrollment={(studentId, targetEnrollmentId) => {
-                let updatedForAgenda: Student | null = null;
-                setStudents(prev => prev.map(s => {
-                  if (s.id === studentId) {
-                    const enrollments = getStudentEnrollments(s);
-                    const remaining = targetEnrollmentId && enrollments.length > 1
-                      ? enrollments.filter(e => e.id !== targetEnrollmentId)
-                      : [];
-                    const updated = withSyncedEnrollments(s, remaining);
-                    updatedForAgenda = updated;
-                    saveUnitDoc('students', updated);
-                    return updated;
-                  }
-                  return s;
-                }));
-                if (updatedForAgenda) {
-                  const { allSessions, changedSessions } = syncStudentToAgenda(updatedForAgenda, agendaSessions);
-                  setAgendaSessions(allSessions);
-                  if (changedSessions.length > 0) {
-                    saveUnitDocs('agendaSessions', changedSessions);
-                  }
+                const existing = students.find((s) => s.id === studentId);
+                if (!existing) return;
+                const enrollments = getStudentEnrollments(existing);
+                const remaining = targetEnrollmentId && enrollments.length > 1
+                  ? enrollments.filter((e) => e.id !== targetEnrollmentId)
+                  : [];
+                const updated = withSyncedEnrollments(existing, remaining);
+                setStudents((prev) => prev.map((s) => (s.id === studentId ? updated : s)));
+                saveUnitDoc('students', updated);
+
+                const { allSessions, changedSessions } = syncStudentToAgenda(updated, agendaSessions);
+                setAgendaSessions(allSessions);
+                if (changedSessions.length > 0) {
+                  saveUnitDocs('agendaSessions', changedSessions);
                 }
               }}
             />
